@@ -23,7 +23,7 @@ CreatePoint = ffi.typeof("Point_t")
 
 LUA_GRADIENT = Image:new(Graphics.loadImage("app0:assets/images/gradient.png"))
 
-USERAGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/58.0.3029.110 Safari/537.36"
+USERAGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 
 COLOR_WHITE = Color.new(255, 255, 255)
 COLOR_BLACK = Color.new(0, 0, 0)
@@ -83,40 +83,40 @@ MANGA_HEIGHT = math.floor(MANGA_WIDTH * 1.5)
 
 GlobalTimer = Timer.new()
 
-if not doesDirExist("ux0:data/noboru") then
-	createDirectory("ux0:data/noboru")
+if not doesDirExist("ux0:data/noboruplus") then
+	createDirectory("ux0:data/noboruplus")
 end
 
-if not doesDirExist("ux0:data/noboru/chapters") then
-	createDirectory("ux0:data/noboru/chapters")
+if not doesDirExist("ux0:data/noboruplus/chapters") then
+	createDirectory("ux0:data/noboruplus/chapters")
 end
 
-if not doesDirExist("ux0:data/noboru/pictures") then
-	createDirectory("ux0:data/noboru/pictures")
+if not doesDirExist("ux0:data/noboruplus/pictures") then
+	createDirectory("ux0:data/noboruplus/pictures")
 end
 
-if not doesDirExist("ux0:data/noboru/cache") then
-	createDirectory("ux0:data/noboru/cache")
+if not doesDirExist("ux0:data/noboruplus/cache") then
+	createDirectory("ux0:data/noboruplus/cache")
 end
 
-if not doesDirExist("ux0:data/noboru/import") then
-	createDirectory("ux0:data/noboru/import")
+if not doesDirExist("ux0:data/noboruplus/import") then
+	createDirectory("ux0:data/noboruplus/import")
 end
 
-if not doesDirExist("ux0:data/noboru/temp") then
-	createDirectory("ux0:data/noboru/temp")
+if not doesDirExist("ux0:data/noboruplus/temp") then
+	createDirectory("ux0:data/noboruplus/temp")
 end
 
-if not doesDirExist("ux0:data/noboru/cusettings") then
-	createDirectory("ux0:data/noboru/cusettings")
+if not doesDirExist("ux0:data/noboruplus/cusettings") then
+	createDirectory("ux0:data/noboruplus/cusettings")
 end
 
-if doesFileExist("ux0:data/noboru/temp/auth.html") then
-	deleteFile("ux0:data/noboru/temp/auth.html")
+if doesFileExist("ux0:data/noboruplus/temp/auth.html") then
+	deleteFile("ux0:data/noboruplus/temp/auth.html")
 end
 
-if doesFileExist("ux0:data/noboru/temp/logo.png") then
-	deleteFile("ux0:data/noboru/temp/logo.png")
+if doesFileExist("ux0:data/noboruplus/temp/logo.png") then
+	deleteFile("ux0:data/noboruplus/temp/logo.png")
 end
 
 if doesDirExist("uma0:") then
@@ -124,20 +124,20 @@ if doesDirExist("uma0:") then
 		createDirectory("uma0:data")
 	end
 
-	if not doesDirExist("uma0:data/noboru") then
-		createDirectory("uma0:data/noboru")
+	if not doesDirExist("uma0:data/noboruplus") then
+		createDirectory("uma0:data/noboruplus")
 	end
 
-	if not doesDirExist("uma0:data/noboru/chapters") then
-		createDirectory("uma0:data/noboru/chapters")
+	if not doesDirExist("uma0:data/noboruplus/chapters") then
+		createDirectory("uma0:data/noboruplus/chapters")
 	end
 
-	if not doesDirExist("uma0:data/noboru/import") then
-		createDirectory("uma0:data/noboru/import")
+	if not doesDirExist("uma0:data/noboruplus/import") then
+		createDirectory("uma0:data/noboruplus/import")
 	end
 
-	if not doesDirExist("uma0:data/noboru/pictures") then
-		createDirectory("uma0:data/noboru/pictures")
+	if not doesDirExist("uma0:data/noboruplus/pictures") then
+		createDirectory("uma0:data/noboruplus/pictures")
 	end
 end
 
@@ -145,22 +145,43 @@ local openFile, closeFile, readFile, sizeFile, writeFile = System.openFile, Syst
 
 ---@param sourcePath string
 ---@param destPath string
----Copies file source_path to destPath (creates file)
----Example:
----`copyFile("ux0:data/noboru/cache.image","ux0:cover.jpeg") -> cover.jpeg appeared in ux0:`
+---Copies file sourcePath to destPath in 64KB chunks to avoid OOM on large files
 local function copyFile(sourcePath, destPath)
+	if not doesFileExist(sourcePath) then
+		return false
+	end
+	if doesFileExist(destPath) then
+		deleteFile(destPath)
+	end
 	local fh1 = openFile(sourcePath, FREAD)
+	if not fh1 then
+		return false
+	end
 	local fh2 = openFile(destPath, FCREATE)
-	local contentFh1 = readFile(fh1, sizeFile(fh1))
-	writeFile(fh2, contentFh1, #contentFh1)
+	if not fh2 then
+		closeFile(fh1)
+		return false
+	end
+	local remaining = sizeFile(fh1) or 0
+	local chunkSize = 65536
+	while remaining > 0 do
+		local toRead = remaining < chunkSize and remaining or chunkSize
+		local buf = readFile(fh1, toRead)
+		if not buf or #buf == 0 then
+			break
+		end
+		writeFile(fh2, buf, #buf)
+		remaining = remaining - #buf
+	end
 	closeFile(fh1)
 	closeFile(fh2)
+	return true
 end
 
 CopyFile = copyFile
 
-copyFile("app0:assets/auth.html", "ux0:data/noboru/temp/auth.html")
-copyFile("app0:assets/images/logo.png", "ux0:data/noboru/temp/logo.png")
+copyFile("app0:assets/auth.html", "ux0:data/noboruplus/temp/auth.html")
+copyFile("app0:assets/images/logo.png", "ux0:data/noboruplus/temp/logo.png")
 
 function BytesToStr(bytes)
 	local str = "Bytes"
@@ -230,53 +251,49 @@ local isCJK = IsCJK
 
 local function drawMangaName(Manga)
 	Manga.PrintName = {}
-	local width = Font.getTextWidth(FONT16, Manga.Name)
-	if width < MANGA_WIDTH - 20 then
+	local maxW = MANGA_WIDTH - 16
+	local width = Font.getTextWidth(BONT16, Manga.Name)
+	if width <= maxW then
 		Manga.PrintName.s = Manga.Name
-	else
-		local f, s = {}, {}
-		local tf = false
-		for c in it_utf8(Manga.Name) do
-			if tf and Font.getTextWidth(FONT16, table.concat(s)) > MANGA_WIDTH - 40 then
-				s[#s] = "…"
-				if Font.getTextWidth(FONT16, table.concat(s)) > MANGA_WIDTH - 40 then
-					s[#s] = nil
-					s[#s] = "…"
-				end
-				break
-			elseif tf then
-				s[#s + 1] = c
-			elseif not tf and Font.getTextWidth(FONT16, table.concat(f)) > MANGA_WIDTH - 30 then
-				if isCJK(f[#f]) then
-					s[#s + 1] = f[#f]
-					f[#f] = nil
+		return
+	end
+	local firstLine, secondLine = "", ""
+	local onSecond = false
+	for c in it_utf8(Manga.Name) do
+		if not onSecond then
+			local cand = firstLine .. c
+			if Font.getTextWidth(BONT16, cand) > maxW then
+				if isCJK(c) then
+					secondLine = c
 				else
-					f = table.concat(f)
-					local cut = f:match(".+%s(.-)$") or f:match(".+-(.-)$") or f
-					for k in it_utf8(cut) do
-						s[#s + 1] = k
+					local head, tail = firstLine:match("^(.+[%s%-])(.-)$")
+					if head and tail and #tail > 0 then
+						firstLine = head:gsub("%s+$", "")
+						secondLine = tail .. c
+					else
+						secondLine = c
 					end
-					s[#s + 1] = c
-					f = f:match("^(.+)%s.-$") or f:match("(.+-).-$") or ""
 				end
-				tf = true
-			elseif not tf then
-				f[#f + 1] = c
+				onSecond = true
+			else
+				firstLine = cand
+			end
+		else
+			local cand = secondLine .. c
+			if Font.getTextWidth(BONT16, cand .. "…") > maxW then
+				secondLine = secondLine .. "…"
+				break
+			else
+				secondLine = cand
 			end
 		end
-		if type(s) == "table" then
-			s = table.concat(s)
-		end
-		if type(f) == "table" then
-			f = table.concat(f)
-		end
-		s = s:gsub("^(%s+)", "")
-		if s == "" then
-			s, f = f, ""
-		end
-		Manga.PrintName.f = f or ""
-		Manga.PrintName.s = s
 	end
+	secondLine = secondLine:gsub("^%s+", "")
+	if secondLine == "" then
+		secondLine, firstLine = firstLine, ""
+	end
+	Manga.PrintName.f = firstLine
+	Manga.PrintName.s = secondLine
 end
 
 function DrawManga(x, y, Manga)

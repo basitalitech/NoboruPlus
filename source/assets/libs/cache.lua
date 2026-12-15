@@ -1,9 +1,10 @@
 Cache = {}
 
-local CACHE_INFO_PATH = "ux0:data/noboru/cache/info.txt"
+local CACHE_INFO_PATH = DATA_ROOT .. "cache/info.txt"
 
 local data = {}
 local history = {}
+local historySet = {}
 local bookmarks = {}
 local cachedHistory = {}
 
@@ -25,7 +26,7 @@ local is_history_updated = false
 ---@return string
 ---Gives key for a given `manga`
 local function getKey(manga)
-	return (manga.ParserID .. manga.Link):gsub("%p", "")
+	return Storage.getMangaKey(manga)
 end
 
 ---@param manga table
@@ -51,11 +52,11 @@ function Cache.addManga(manga, chapters)
 	if not data[key] then
 		data[key] = manga
 		manga.Path = "cache/" .. key .. "/cover.image"
-		if not doesDirExist("ux0:data/noboru/cache/" .. key) then
-			createDirectory("ux0:data/noboru/cache/" .. key)
+		if not doesDirExist(DATA_ROOT .. "cache/" .. key) then
+			createDirectory(DATA_ROOT .. "cache/" .. key)
 		end
-		if doesFileExist("ux0:data/noboru/cache/" .. key .. "/cover.image") then
-			deleteFile("ux0:data/noboru/cache/" .. key .. "/cover.image")
+		if doesFileExist(DATA_ROOT .. "cache/" .. key .. "/cover.image") then
+			deleteFile(DATA_ROOT .. "cache/" .. key .. "/cover.image")
 		end
 		if chapters then
 			Cache.saveChapters(manga, chapters)
@@ -81,7 +82,13 @@ function Cache.removeManga(manga)
 	if data[mangaKey] then
 		data[mangaKey] = nil
 		manga.Path = nil
-		removeDirectory("ux0:data/noboru/cache/" .. mangaKey)
+		removeDirectory(DATA_ROOT .. "cache/" .. mangaKey)
+		if CustomCovers and CustomCovers.remove then
+			CustomCovers.remove(manga)
+		end
+		if CuSettings and CuSettings.remove then
+			CuSettings.remove(manga)
+		end
 		Cache.save()
 	end
 end
@@ -98,13 +105,7 @@ function Cache.setBookmark(chapter, mode)
 	end
 	bookmarks[mangaKey][chapterKey] = mode
 	bookmarks[mangaKey].LatestBookmark = chapterKey
-	if doesFileExist("ux0:data/noboru/cache/" .. mangaKey .. "/bookmarks.dat") then
-		deleteFile("ux0:data/noboru/cache/" .. mangaKey .. "/bookmarks.dat")
-	end
-	local fh = openFile("ux0:data/noboru/cache/" .. mangaKey .. "/bookmarks.dat", FCREATE)
-	local serializedBookmarks = "return " .. table.serialize(bookmarks[mangaKey], true)
-	writeFile(fh, serializedBookmarks, #serializedBookmarks)
-	closeFile(fh)
+	Storage.saveTableAtomic(DATA_ROOT .. "cache/" .. mangaKey .. "/bookmarks.dat", bookmarks[mangaKey], "return ", true)
 end
 
 ---@param chapter table
@@ -133,14 +134,8 @@ end
 ---Saves all bookmarks related to given `manga`
 function Cache.saveBookmarks(manga)
 	local mangaKey = getKey(manga)
-	if doesDirExist("ux0:data/noboru/cache/" .. mangaKey) then
-		if doesFileExist("ux0:data/noboru/cache/" .. mangaKey .. "/bookmarks.dat") then
-			deleteFile("ux0:data/noboru/cache/" .. mangaKey .. "/bookmarks.dat")
-		end
-		local fh = openFile("ux0:data/noboru/cache/" .. mangaKey .. "/bookmarks.dat", FCREATE)
-		local serializedBookmarks = "return " .. table.serialize(bookmarks[mangaKey], true)
-		writeFile(fh, serializedBookmarks, #serializedBookmarks)
-		closeFile(fh)
+	if doesDirExist(DATA_ROOT .. "cache/" .. mangaKey) then
+		Storage.saveTableAtomic(DATA_ROOT .. "cache/" .. mangaKey .. "/bookmarks.dat", bookmarks[mangaKey] or {}, "return ", true)
 	end
 end
 
@@ -148,13 +143,9 @@ end
 ---Loads all bookmarks in cache for given `manga`
 function Cache.loadBookmarks(manga)
 	local mangaKey = getKey(manga)
-	if doesFileExist("ux0:data/noboru/cache/" .. mangaKey .. "/bookmarks.dat") then
-		local fh = openFile("ux0:data/noboru/cache/" .. mangaKey .. "/bookmarks.dat", FREAD)
-		local loadBookmarksFunction = load(readFile(fh, sizeFile(fh)))
-		closeFile(fh)
-		if loadBookmarksFunction then
-			bookmarks[mangaKey] = loadBookmarksFunction() or {}
-		end
+	local loaded, ok = Storage.loadTableSafe(DATA_ROOT .. "cache/" .. mangaKey .. "/bookmarks.dat", {})
+	if ok then
+		bookmarks[mangaKey] = loaded
 	end
 end
 
@@ -180,6 +171,7 @@ function Cache.makeHistory(manga)
 	for i = 1, #history do
 		if history[i] == key then
 			if i == 1 then
+				historySet[key] = true
 				return
 			end
 			table.remove(history, i)
@@ -187,6 +179,7 @@ function Cache.makeHistory(manga)
 		end
 	end
 	table.insert(history, 1, key)
+	historySet[key] = true
 	Cache.saveHistory()
 	is_history_updated = true
 end
@@ -198,6 +191,7 @@ function Cache.removeHistory(Manga)
 	for i = 1, #history do
 		if history[i] == key then
 			table.remove(history, i)
+			historySet[key] = nil
 			Cache.saveHistory()
 			is_history_updated = true
 			break
@@ -210,7 +204,7 @@ end
 function Cache.getHistory()
 	if is_history_updated then
 		local newHistoryList = {}
-		local uma0Flag = doesDirExist("uma0:data/noboru")
+		local uma0Flag = doesDirExist(UMA0_ROOT)
 		for i = 1, #history do
 			local file = history[i]
 			if data[file] then
@@ -225,28 +219,21 @@ function Cache.getHistory()
 	return cachedHistory
 end
 
----Saves all History records
+---Saves all History records atomically
 function Cache.saveHistory()
-	if doesFileExist("ux0:data/noboru/cache/history.dat") then
-		deleteFile("ux0:data/noboru/cache/history.dat")
-	end
-	local fh = openFile("ux0:data/noboru/cache/history.dat", FCREATE)
-	local serializedHistory = "return " .. table.serialize(history, true)
-	writeFile(fh, serializedHistory, #serializedHistory)
-	closeFile(fh)
+	Storage.saveTableAtomic(DATA_ROOT .. "cache/history.dat", history, "return ", true)
 end
 
----Loads History records from `history.dat` file
+---Loads History records from `history.dat` file safely
 function Cache.loadHistory()
-	if doesFileExist("ux0:data/noboru/cache/history.dat") then
-		local fh = openFile("ux0:data/noboru/cache/history.dat", FREAD)
-		local loadHistoryFunction = load(readFile(fh, sizeFile(fh)))
-		closeFile(fh)
-		if loadHistoryFunction then
-			history = loadHistoryFunction() or {}
-		end
+	local loaded, ok = Storage.loadTableSafe(DATA_ROOT .. "cache/history.dat", {})
+	if ok then
+		history = loaded
 	end
-	Cache.saveHistory()
+	historySet = {}
+	for i = 1, #history do
+		historySet[history[i]] = true
+	end
 	is_history_updated = true
 end
 
@@ -254,7 +241,7 @@ end
 ---@return boolean
 ---Gives is manga in history
 function Cache.inHistory(manga)
-	return history[getKey(manga)] ~= nil
+	return manga ~= nil and historySet[getKey(manga)] == true
 end
 
 ---@param manga table
@@ -268,11 +255,8 @@ end
 ---Updates `chapter` List for given `manga`
 function Cache.saveChapters(manga, chapters)
 	local key = getKey(manga)
-	local path = "ux0:data/noboru/cache/" .. key .. "/chapters.dat"
+	local path = DATA_ROOT .. "cache/" .. key .. "/chapters.dat"
 	local chaptersList = {}
-	if doesFileExist(path) then
-		deleteFile(path)
-	end
 	for i = 1, #chapters do
 		chaptersList[i] = {}
 		for k, v in pairs(chapters[i]) do
@@ -280,10 +264,7 @@ function Cache.saveChapters(manga, chapters)
 		end
 	end
 	chaptersList.Description = chapters.Description or ""
-	local fh = openFile(path, FCREATE)
-	local serializedChaptersList = "return " .. table.serialize(chaptersList, true)
-	writeFile(fh, serializedChaptersList, #serializedChaptersList)
-	closeFile(fh)
+	Storage.saveTableAtomic(path, chaptersList, "return ", true)
 end
 
 ---@param manga table
@@ -292,97 +273,95 @@ end
 function Cache.loadChapters(manga, skipHiding)
 	local key = getKey(manga)
 	if data[key] then
-		if doesFileExist("ux0:data/noboru/cache/" .. key .. "/chapters.dat") then
-			local fh = openFile("ux0:data/noboru/cache/" .. key .. "/chapters.dat", FREAD)
-			local success, newChaptersList =
-				pcall(
-				function()
-					local content = readFile(fh, sizeFile(fh))
-					return load(content:gsub('"10101010101010"', "..."))(data[key])
-				end
-			)
-			closeFile(fh)
-			if success then
-				if skipHiding then
-					newChaptersList.Description = newChaptersList.Description or ""
-					return newChaptersList
-				end
-				if Settings.HideInOffline then
-					local t = {}
-					for i = 1, #newChaptersList do
-						local chapter = newChaptersList[i]
-						t[#t + 1] = ChapterSaver.check(chapter) and chapter or nil
+		local path = DATA_ROOT .. "cache/" .. key .. "/chapters.dat"
+		if doesFileExist(path) then
+			local fh = openFile(path, FREAD)
+			local sz = fh and sizeFile(fh) or 0
+			local content = (fh and sz > 0) and readFile(fh, sz) or nil
+			if fh then
+				closeFile(fh)
+			end
+			if content then
+				local chunk, err = load(content:gsub('"10101010101010"', "..."), path, "t", {})
+				if chunk then
+					local success, newChaptersList = pcall(chunk, data[key])
+					if success and type(newChaptersList) == "table" then
+						if skipHiding then
+							newChaptersList.Description = newChaptersList.Description or ""
+							return newChaptersList
+						end
+						if Settings.HideInOffline then
+							local t = {}
+							for i = 1, #newChaptersList do
+								local chapter = newChaptersList[i]
+								if ChapterSaver.check(chapter) then
+									t[#t + 1] = chapter
+								end
+							end
+							t.Description = newChaptersList.Description or ""
+							return t
+						else
+							newChaptersList.Description = newChaptersList.Description or ""
+							return newChaptersList
+						end
+					else
+						Console.error(tostring(newChaptersList))
 					end
-					t.Description = newChaptersList.Description or ""
-					return t
 				else
-					newChaptersList.Description = newChaptersList.Description or ""
-					return newChaptersList
+					Console.error(tostring(err))
 				end
-			else
-				Console.error(newChaptersList)
 			end
 		end
 	end
 	return {}
 end
 
----Loads Cache
+---Loads Cache safely (never wipes on corrupt info.txt)
 function Cache.load()
 	data = {}
-	if doesFileExist(CACHE_INFO_PATH) then
-		local fh = openFile(CACHE_INFO_PATH, FREAD)
-		local loadCacheFunction = load(readFile(fh, sizeFile(fh)))
-		if loadCacheFunction then
-			local newData = loadCacheFunction() or {}
-			local count = 0
-			for _ in pairs(newData) do
-				count = count + 1
-			end
-			local i = 1
-			for k, v in pairs(newData) do
-				local path = "ux0:data/noboru/cache/" .. k
-				coroutine.yield("Cache: Checking " .. path, i / count)
-				if not Settings.SkipCacheChapterChecking then
-					if doesDirExist(path) then
-						if doesFileExist("ux0:data/noboru/" .. v.Path) then
-							coroutine.yield("Cache: Checking ux0:data/noboru/" .. v.Path, i / count)
-							local imageSize = System.getPictureResolution("ux0:data/noboru/" .. v.Path)
-							if not imageSize or imageSize <= 0 then
-								deleteFile("ux0:data/noboru/" .. v.Path)
-							end
-						end
-						data[k] = v
-					else
-						Notifications.push("cache_error\n" .. k)
-					end
-				else
-					data[k] = v
-				end
-				i = i + 1
-			end
+	local newData, ok = Storage.loadTableSafe(CACHE_INFO_PATH, {})
+	if ok then
+		local count = 0
+		for _ in pairs(newData) do
+			count = count + 1
 		end
-		closeFile(fh)
+		local i = 1
+		for k, v in pairs(newData) do
+			local path = DATA_ROOT .. "cache/" .. k
+			coroutine.yield("Cache: Checking " .. path, count > 0 and (i / count) or 1)
+			if not Settings.SkipCacheChapterChecking then
+				if doesDirExist(path) then
+					if v.Path and doesFileExist(DATA_ROOT .. v.Path) then
+						coroutine.yield("Cache: Checking " .. DATA_ROOT .. v.Path, count > 0 and (i / count) or 1)
+						local imageSize = System.getPictureResolution(DATA_ROOT .. v.Path)
+						if not imageSize or imageSize <= 0 then
+							deleteFile(DATA_ROOT .. v.Path)
+						end
+					end
+					data[k] = v
+				else
+					Notifications.push("cache_error\n" .. k)
+				end
+			else
+				data[k] = v
+			end
+			i = i + 1
+		end
 	end
-	Cache.save()
 end
 
----Saves Cache
+---Saves Cache atomically (preserves BrowserLink)
 function Cache.save()
-	if doesFileExist(CACHE_INFO_PATH) then
-		deleteFile(CACHE_INFO_PATH)
-	end
-	local fh = openFile(CACHE_INFO_PATH, FCREATE)
 	local saveData = {}
 	for k, v in pairs(data) do
-		saveData[k] = CreateManga(v.Name, v.Link, v.ImageLink, v.ParserID, v.RawLink)
-		saveData[k].Data = v.Data
-		saveData[k].Path = "cache/" .. k .. "/cover.image"
-		saveData[k].Location = v.Location or "ux0"
+		saveData[k] = CreateManga(v.Name, v.Link, v.ImageLink, v.ParserID, v.RawLink, v.BrowserLink)
+		if saveData[k] then
+			saveData[k].Data = v.Data
+			saveData[k].Path = "cache/" .. k .. "/cover.image"
+			saveData[k].Location = v.Location or "ux0"
+		end
 	end
-	local serializedData = "return " .. table.serialize(saveData, true)
-	writeFile(fh, serializedData, #serializedData)
-	closeFile(fh)
+	Storage.saveTableAtomic(CACHE_INFO_PATH, saveData, "return ", true)
 end
 
 ---@param mode string | '"notlibrary"' | '"all"'
@@ -390,39 +369,37 @@ end
 function Cache.clear(mode)
 	mode = mode or "notlibrary"
 	if mode == "notlibrary" then
-		local d = listDirectory("ux0:data/noboru/cache") or {}
+		local d = listDirectory(DATA_ROOT .. "cache") or {}
 		for i = 1, #d do
 			local f = d[i]
 			if not Database.checkByKey(f.name) and f.directory then
-				removeDirectory("ux0:data/noboru/cache/" .. f.name)
+				removeDirectory(DATA_ROOT .. "cache/" .. f.name)
 				data[f.name] = nil
 			end
 		end
-		local newHistory = {}
-		for i = 1, #history do
-			if data[history[i]] then
-				newHistory[#newHistory + 1] = history[i]
-			end
-		end
-		history = newHistory
 	elseif mode == "all" then
-		local directory = listDirectory("ux0:data/noboru/cache") or {}
+		local directory = listDirectory(DATA_ROOT .. "cache") or {}
 		for i = 1, #directory do
 			local file = directory[i]
-			if not file.name:find("^IMPORTED") or not Database.checkByKey(file.name) then
-				removeDirectory("ux0:data/noboru/cache/" .. file.name)
+			if file.directory and (not file.name:find("^IMPORTED") or not Database.checkByKey(file.name)) then
+				removeDirectory(DATA_ROOT .. "cache/" .. file.name)
 				data[file.name] = nil
 			end
 		end
-		local newHistory = {}
-		for i = 1, #history do
-			if data[history[i]] then
-				newHistory[#newHistory + 1] = history[i]
-			end
-		end
-		history = newHistory
 		bookmarks = {}
+		if CustomCovers and CustomCovers.clear then
+			CustomCovers.clear()
+		end
 	end
+	local newHistory = {}
+	historySet = {}
+	for i = 1, #history do
+		if data[history[i]] then
+			newHistory[#newHistory + 1] = history[i]
+			historySet[history[i]] = true
+		end
+	end
+	history = newHistory
 	Cache.saveHistory()
 	is_history_updated = true
 	Cache.save()

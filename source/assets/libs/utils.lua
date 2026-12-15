@@ -71,7 +71,10 @@ function it_utf8(str)
 	return string.gmatch(str, "([%z\1-\127\194-\244][\128-\191]*)")
 end
 
-function string.sub(str, i, k)
+function utf8sub(str, i, k)
+	if not str then
+		return ""
+	end
 	k = k or -1
 	local text = {}
 	for c in it_utf8(str) do
@@ -89,6 +92,86 @@ function string.sub(str, i, k)
 	return table.concat(text)
 end
 
+---Natural alphanumeric comparator ("2.jpg" < "10.jpg", "Ch 2" < "Ch 10", case-insensitive)
+---@param a string
+---@param b string
+---@return boolean
+function AlphanumCompare(a, b)
+	a = tostring(a or ""):lower()
+	b = tostring(b or ""):lower()
+	local ia, ib = 1, 1
+	local la, lb = #a, #b
+	while ia <= la and ib <= lb do
+		local da_s, da_e = a:find("^%d+", ia)
+		local db_s, db_e = b:find("^%d+", ib)
+		if da_s and db_s then
+			local na = tonumber(a:sub(da_s, da_e))
+			local nb = tonumber(b:sub(db_s, db_e))
+			if na ~= nb then
+				return na < nb
+			end
+			if (da_e - da_s) ~= (db_e - db_s) then
+				return (da_e - da_s) < (db_e - db_s)
+			end
+			ia = da_e + 1
+			ib = db_e + 1
+		else
+			local ca = a:byte(ia)
+			local cb = b:byte(ib)
+			if ca ~= cb then
+				return ca < cb
+			end
+			ia = ia + 1
+			ib = ib + 1
+		end
+	end
+	return la < lb
+end
+
+---Compares semantic version strings ("1.0.0" > "0.911")
+---@param a string|number
+---@param b string|number
+---@return integer 1 if a > b, -1 if a < b, 0 if equal
+function CompareSemver(a, b)
+	local function parse(v)
+		local parts = {}
+		for n in tostring(v or "0"):gsub("^v", ""):gmatch("%d+") do
+			parts[#parts + 1] = tonumber(n) or 0
+		end
+		return parts
+	end
+	local pa, pb = parse(a), parse(b)
+	local len = math.max(#pa, #pb)
+	for i = 1, len do
+		local na = pa[i] or 0
+		local nb = pb[i] or 0
+		if na > nb then
+			return 1
+		elseif na < nb then
+			return -1
+		end
+	end
+	return 0
+end
+
+local function escapeLuaString(s)
+	return (s:gsub("[%z\1-\31\\\"]", function(c)
+		if c == "\\" then
+			return "\\\\"
+		elseif c == '"' then
+			return '\\"'
+		elseif c == "\n" then
+			return "\\n"
+		elseif c == "\r" then
+			return "\\r"
+		elseif c == "\t" then
+			return "\\t"
+		else
+			return string.format("\\%03d", string.byte(c))
+		end
+	end))
+end
+
 ---@param t table
 ---@return string
 ---Converts table to string
@@ -101,21 +184,27 @@ function table.serialize(t, fast)
 			local key
 			if type(k) == "string" then
 				if fast or not k:find("^[%a_][%w_]-$") then
-					key = '["' .. k:gsub("\\", "\\\\"):gsub('"', '\\"') .. '"] = '
+					key = '["' .. escapeLuaString(k) .. '"] = '
 				else
 					key = k .. " = "
 				end
 			else
-				key = "[" .. k .. "] = "
+				key = "[" .. tostring(k) .. "] = "
 			end
 			if type(v) == "string" then
-				P[#P + 1] = key .. '"' .. v:gsub("\\", "\\\\"):gsub('"', '\\"'):gsub("\n","\\n") .. '"'
+				P[#P + 1] = key .. '"' .. escapeLuaString(v) .. '"'
 			elseif type(v) == "table" then
 				P[#P + 1] = key .. serialize(v, _tab + 1)
-			elseif type(v) == "boolean" or type(v) == "number" then
+			elseif type(v) == "boolean" then
 				P[#P + 1] = key .. tostring(v)
+			elseif type(v) == "number" then
+				if v ~= v or v == math.huge or v == -math.huge then
+					P[#P + 1] = key .. "0"
+				else
+					P[#P + 1] = key .. tostring(v)
+				end
 			else
-				P[#P + 1] = key .. '"' .. tostring(v) .. '"'
+				P[#P + 1] = key .. '"' .. escapeLuaString(tostring(v)) .. '"'
 			end
 		end
 		return #P > 0 and "{\n" .. string.rep("\t", _tab) .. concat(P, ",\n" .. string.rep("\t", _tab)) .. "\n" .. string.rep("\t", _tab - 1) .. "}" or "{ }"
@@ -299,6 +388,10 @@ end
 ---@return table
 ---Breaks text into lines
 function ToLines(str)
+	if not str or str == "" then
+		return {}
+	end
+	str = str:gsub("\r\n", "\n"):gsub("\r", "\n")
 	if str:sub(-1) ~= "\n" then
 		str = str .. "\n"
 	end

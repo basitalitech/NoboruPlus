@@ -128,9 +128,8 @@ local function updateMangaDescription(newDescription)
 	local wordList = {}
 	for word in descriptionString:gmatch("[^ ]+") do
 		local newWord = ""
-		for i = 1, #word do
-			local s = string.sub(word, i, 1)
-			if s ~= "" and isCJK(s) or s == "\n" then
+		for s in it_utf8(word) do
+			if (s ~= "" and isCJK(s)) or s == "\n" then
 				if newWord ~= "" then
 					wordList[#wordList + 1] = newWord
 					newWord = ""
@@ -192,7 +191,7 @@ local function updateChaptersList()
 			end
 			local manga = chaptersList[1].Manga
 			if manga.NewImageLink and not CustomCovers.hasCustomCover(manga) and manga.NewImageLink ~= selectedManga.ImageLink then
-				local cover_path = "ux0:data/noboru/cache/" .. Cache.getKey(selectedManga) .. "/cover.image"
+				local cover_path = DATA_ROOT .. "cache/" .. Cache.getKey(selectedManga) .. "/cover.image"
 				if doesFileExist(cover_path) then
 					deleteFile(cover_path)
 				end
@@ -238,7 +237,7 @@ local function updateContinueChapterNumber()
 			end
 			if continueChapterNumber > 0 then
 				local continueChapterName = chaptersList[continueChapterNumber].Name or ("Chapter " .. continueChapterNumber)
-				maxChapterNameTickerTimeMs = 25 * string.len(continueChapterName)
+				maxChapterNameTickerTimeMs = math.max(1, 25 * string.len(continueChapterName))
 				maxChapterNameOffset = math.max(Font.getTextWidth(FONT16, continueChapterName) - 220, 0)
 				Timer.reset(chapterNameTickerTimer)
 			end
@@ -258,8 +257,8 @@ function Details.setManga(manga)
 		oldFade = 1
 		slider.Y = -50
 
-		maxMangaNameTickerTimeMs = 50 * string.len(manga.Name)
-		maxMangaNameOffset = math.max(Font.getTextWidth(BONT30, manga.Name) - 960 + 88 + 88 + 88, 0)
+		maxMangaNameTickerTimeMs = math.max(1, 50 * string.len(manga.Name or ""))
+		maxMangaNameOffset = math.max(Font.getTextWidth(BONT30, manga.Name or "") - 960 + 88 + 88 + 88, 0)
 
 		chaptersList = {}
 		detailsSelector:resetSelected()
@@ -568,7 +567,12 @@ function Details.draw()
 		end
 		if status == "START" and #chaptersList == 0 and not ParserManager.check(chaptersList) and not is_notification_showed then
 			is_notification_showed = true
-			Notifications.push(Language[Settings.Language].WARNINGS.NO_CHAPTERS)
+			local pErr = GetParserError and GetParserError(selectedManga.ParserID)
+			if pErr then
+				Notifications.push(Language[Settings.Language].WARNINGS.NO_CHAPTERS .. "\n" .. pErr, 2500)
+			else
+				Notifications.push(Language[Settings.Language].WARNINGS.NO_CHAPTERS)
+			end
 		end
 		local item = detailsSelector.getSelected()
 		if item ~= 0 then

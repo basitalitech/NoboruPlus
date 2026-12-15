@@ -35,7 +35,7 @@ int launchAppByUriExit(const char *titleid) {
 int main(int argc, const char *argv[]) {
 	// Destroy other apps
 	sceAppMgrDestroyOtherApp();
-	installPackage("ux0:data/noboru/NOBORU");
-	launchAppByUriExit("NOBOR0001");
+	installPackage("ux0:data/noboruplus/NOBORUPLUS");
+	launchAppByUriExit("NOBPL0001");
 	return 0;
 }

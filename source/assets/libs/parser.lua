@@ -122,22 +122,34 @@ function ChangeNSFW()
 	is_parsers_list_updated = true
 end
 
+local parserErrors = {}
+
+function SetParserError(ID, errMsg)
+	if ID then
+		parserErrors[ID] = errMsg
+	end
+end
+
+function GetParserError(ID)
+	return ID and parserErrors[ID] or nil
+end
+
 ---Deletes all parsers and their files
 function ClearParsers()
-	if doesDirExist("ux0:data/noboru/parsers") then
-		local list = listDirectory("ux0:/data/noboru/parsers") or {}
+	local parsersDir = DATA_ROOT .. "parsers"
+	if doesDirExist(parsersDir) then
+		local list = listDirectory(parsersDir) or {}
 		for i = 1, #list do
 			local v = list[i]
 			if not v.directory then
-				deleteFile("ux0:data/noboru/parsers/" .. v.name)
+				deleteFile(parsersDir .. "/" .. v.name)
 			end
 		end
 	end
-	--[[
-    parserTable = {}
-    cachedList = {}]]
 	for _, v in pairs(parserTable) do
-		v.Disabled = true
+		if not v.BuiltIn then
+			v.Disabled = true
+		end
 	end
 	is_parsers_list_updated = true
 end

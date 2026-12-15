@@ -1,52 +1,79 @@
 CustomCovers = {}
 
 local covers = {}
-
-local writeFile = System.writeFile
-local closeFile = System.closeFile
-local deleteFile = System.deleteFile
-local openFile = System.openFile
-local readFile = System.readFile
-local sizeFile = System.sizeFile
-local doesFileExist = System.doesFileExist
+local COVERS_PATH = DATA_ROOT .. "cusettings/_covers.ini"
 
 local function getKey(manga)
-	return (manga.ParserID .. manga.Link):gsub("%p", "")
+	if not manga then
+		return nil
+	end
+	return Storage.getMangaKey(manga)
 end
 
 local function save()
-	if doesFileExist("ux0:data/noboru/cusettings/_covers.ini") then
-		deleteFile("ux0:data/noboru/cusettings/_covers.ini")
-	end
-	local file = openFile("ux0:data/noboru/cusettings/_covers.ini", FCREATE)
-	local saveData = table.serialize(covers)
-	writeFile(file, saveData, #saveData)
-	closeFile(file)
+	Storage.saveTableAtomic(COVERS_PATH, covers, "", false)
 end
 
 function CustomCovers.load()
-	if doesFileExist("ux0:data/noboru/cusettings/_covers.ini") then
-		local file = openFile("ux0:data/noboru/cusettings/_covers.ini", FREAD)
-		local loadCoversFunction = load("return " .. readFile(file, sizeFile(file)))
-		closeFile(file)
-		if loadCoversFunction then
-			covers = loadCoversFunction()
+	local loaded, ok = Storage.loadTableSafe(
+		COVERS_PATH,
+		{},
+		function(raw)
+			if raw:find("^%s*return%s") then
+				return raw
+			end
+			return "return " .. raw
 		end
+	)
+	if ok and type(loaded) == "table" then
+		covers = loaded
+	else
+		covers = {}
 	end
 end
 
 function CustomCovers.setMangaCover(manga, link)
 	local key = getKey(manga)
+	if not key then
+		return
+	end
 	covers[key] = link
+	save()
+end
+
+function CustomCovers.remove(manga)
+	local key = getKey(manga)
+	if key and covers[key] ~= nil then
+		covers[key] = nil
+		save()
+	end
+end
+
+function CustomCovers.clear()
+	covers = {}
 	save()
 end
 
 function CustomCovers.hasCustomCover(manga)
 	local key = getKey(manga)
-	return covers[key] ~= nil
+	if not key then
+		return false
+	end
+	if covers[key] ~= nil then
+		return true
+	end
+	local legacy = Storage.getLegacyKey(manga)
+	return legacy ~= "" and covers[legacy] ~= nil
 end
 
 function CustomCovers.getCustomCover(manga)
 	local key = getKey(manga)
-	return covers[key]
+	if not key then
+		return nil
+	end
+	if covers[key] ~= nil then
+		return covers[key]
+	end
+	local legacy = Storage.getLegacyKey(manga)
+	return legacy ~= "" and covers[legacy] or nil
 end

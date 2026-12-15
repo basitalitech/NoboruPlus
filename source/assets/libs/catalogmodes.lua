@@ -29,6 +29,7 @@ local selectedIndex = 0
 local controlTimer = Timer.new()
 local controlInterval = 400
 local searchData = ""
+local isSearchKeyboardOpen = false
 
 local function setFinalTags()
 	local filter = {}
@@ -240,6 +241,7 @@ end
 local function setMode(id)
 	if nowMode ~= id or modes[id] == "Search" or modes[id] == "ByLetter" or modes[id] == "ByTag" then
 		if modes[id] == "Search" then
+			isSearchKeyboardOpen = true
 			Keyboard.show(Language[Settings.Language].APP.SEARCH, searchData, 128, TYPE_DEFAULT, MODE_TEXT, OPT_NO_AUTOCAP)
 			setFinalTags()
 		else
@@ -254,7 +256,7 @@ local function setMode(id)
 	end
 end
 
-function CatalogModes.input(pad, oldpad, touch, oldtouch)
+function CatalogModes.input(oldpad, pad, oldtouch, touch)
 	if status == "START" then
 		if TOUCH_MODES.MODE == TOUCH_MODES.NONE and oldtouch.x and touch.x and touch.x > 240 then
 			TOUCH_MODES.MODE = TOUCH_MODES.READ
@@ -438,7 +440,7 @@ function CatalogModes.update()
 			end
 		end
 		scrollUpdate()
-		if Keyboard.getState() ~= RUNNING then
+		if isSearchKeyboardOpen and Keyboard.getState() ~= RUNNING then
 			if Keyboard.getState() == FINISHED then
 				local data = Keyboard.getInput()
 				Console.write('Searching for "' .. data .. '"')
@@ -457,6 +459,7 @@ function CatalogModes.update()
 					Notifications.push(string.format(Language[Settings.Language].NOTIFICATIONS.SEARCHING, data))
 				end
 			end
+			isSearchKeyboardOpen = false
 			Keyboard.clear()
 		end
 	end
@@ -567,8 +570,9 @@ function CatalogModes.draw()
 		end
 		Graphics.fillRect(960 - (M - 1) * 350 - 5, 960, 40 + 8 + 50 * #modes, 544, COLOR_BLACK)
 		if countFilterElements() > 7 then
-			local h = getFiltersHeight() / (544 - 40 - 8 - 50 * #modes)
-			Graphics.fillRect(960 - (M - 1) * 350 - 5, 960, 40 + 8 + 50 * #modes + (slider.Y) / h, 8 + 8 + 50 * #modes + (slider.Y + (544 - 8 - 8 - 50 * #modes)) / h, COLOR_WHITE)
+			local trackH = math.max(1, 544 - 40 - 8 - 50 * #modes)
+			local h = math.max(1, getFiltersHeight() / trackH)
+			Graphics.fillRect(960 - (M - 1) * 350 - 5, 960, 40 + 8 + 50 * #modes + (slider.Y) / h, 40 + 8 + 50 * #modes + (slider.Y + trackH) / h, COLOR_WHITE)
 		end
 		Font.print(BONT30, 960 - (M - 0.5) * 350 - Font.getTextWidth(BONT30, Name) / 2, 4, Name, COLOR_WHITE)
 	end

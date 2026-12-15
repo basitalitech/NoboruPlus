@@ -1,4 +1,4 @@
-TITLE_ID = NOBORUPDT
+TITLE_ID = NOBPLUPDT
 TARGET   = updater
 OBJS     = main.o include/head.o include/apptool.o include/autovpk/file.o include/autovpk/headgen.o include/autovpk/sfo.o 
 
@@ -12,7 +12,7 @@ ASFLAGS  = $(CFLAGS)
 all: $(TARGET).vpk
 
 %.vpk: eboot.bin
-	vita-mksfoex -s TITLE_ID=$(TITLE_ID) "Noboru Updater" param.sfo
+	vita-mksfoex -s TITLE_ID=$(TITLE_ID) "NoboruPlus Updater" param.sfo
 	vita-pack-vpk -s param.sfo -b eboot.bin $@
 
 eboot.bin: $(TARGET).velf

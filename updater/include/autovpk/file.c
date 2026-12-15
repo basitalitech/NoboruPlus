@@ -26,6 +26,7 @@
 #include <psp2/io/stat.h>
 #include <string.h>
 #include <stdlib.h>
+#include <malloc.h>
 #include <stdio.h>
 
 #define MAX_PATH_LENGTH 1024
@@ -37,7 +38,8 @@
 #define SCE_ERROR_ERRNO_ENODEV 0x80010013
 
 int hasEndSlash(const char *path) {
-  return path[strlen(path) - 1] == '/';
+  size_t len = strlen(path);
+  return len > 0 && path[len - 1] == '/';
 }
 
 int copyFile(const char *src_path, const char *dst_path) {
@@ -64,6 +66,12 @@ int copyFile(const char *src_path, const char *dst_path) {
   }
 
   void *buf = memalign(4096, TRANSFER_SIZE);
+  if (!buf) {
+    sceIoClose(fddst);
+    sceIoClose(fdsrc);
+    sceIoRemove(dst_path);
+    return -1;
+  }
 
   while (1) {
     int read = sceIoRead(fdsrc, buf, TRANSFER_SIZE);
@@ -150,11 +158,18 @@ int copyPath(const char *src_path, const char *dst_path) {
 
       res = sceIoDread(dfd, &dir);
       if (res > 0) {
-        char *new_src_path = malloc(strlen(src_path) + strlen(dir.d_name) + 2);
-        snprintf(new_src_path, MAX_PATH_LENGTH - 1, "%s%s%s", src_path, hasEndSlash(src_path) ? "" : "/", dir.d_name);
-
-        char *new_dst_path = malloc(strlen(dst_path) + strlen(dir.d_name) + 2);
-        snprintf(new_dst_path, MAX_PATH_LENGTH - 1, "%s%s%s", dst_path, hasEndSlash(dst_path) ? "" : "/", dir.d_name);
+        size_t src_alloc = strlen(src_path) + strlen(dir.d_name) + 2;
+        char *new_src_path = malloc(src_alloc);
+        size_t dst_alloc = strlen(dst_path) + strlen(dir.d_name) + 2;
+        char *new_dst_path = malloc(dst_alloc);
+        if (!new_src_path || !new_dst_path) {
+          free(new_dst_path);
+          free(new_src_path);
+          sceIoDclose(dfd);
+          return -1;
+        }
+        snprintf(new_src_path, src_alloc, "%s%s%s", src_path, hasEndSlash(src_path) ? "" : "/", dir.d_name);
+        snprintf(new_dst_path, dst_alloc, "%s%s%s", dst_path, hasEndSlash(dst_path) ? "" : "/", dir.d_name);
 
         int ret = 0;
 

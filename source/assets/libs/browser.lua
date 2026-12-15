@@ -69,7 +69,7 @@ end
 function Browser.open(link)
 	callUri("webmodal: " .. link)
 	sleep(1500000)
-	callUri("webmodal: file:///ux0:/data/noboru/temp/auth.html")
+	callUri("webmodal: file:///ux0:/data/noboruplus/temp/auth.html")
 	sleep(1500000)
 end
 

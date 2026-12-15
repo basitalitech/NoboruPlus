@@ -20,11 +20,11 @@ local slider = CreateSlider()
 
 local TOUCH_MODES = TOUCH_MODES
 local DEFAULT_MAX_EXTRA_MENU_WIDTH = 512
-local EXTRA_MENU_NORMAL = {"DownloadAll", "RemoveAll", "CancelAll", "ClearBookmarks", "ResetCover"}
-local EXTRA_MENU_NORMAL_WITH_BROWSER = {"OpenMangaInBrowser", "DownloadAll", "RemoveAll", "CancelAll", "ClearBookmarks", "ResetCover"}
-local EXTRA_MENU_IMPORTED = {"ClearBookmarks"}
+local EXTRA_MENU_NORMAL = {"DownloadAll", "DownloadUnread", "MarkAllRead", "RemoveAll", "CancelAll", "ClearBookmarks", "ResetCover"}
+local EXTRA_MENU_NORMAL_WITH_BROWSER = {"OpenMangaInBrowser", "DownloadAll", "DownloadUnread", "MarkAllRead", "RemoveAll", "CancelAll", "ClearBookmarks", "ResetCover"}
+local EXTRA_MENU_IMPORTED = {"MarkAllRead", "ClearBookmarks"}
 local EXTRA_MENU_READER = {"OpenInBrowser", "ReaderOrientation", "ReaderDirection", "ZoomReader", "SetPageAsCover", "DownloadImageToMemory"}
-local EXTRA_MENU_READER_IMPORTED = {--[["OpenInBrowser",]] "ReaderOrientation", "ReaderDirection", "ZoomReader", "DownloadImageToMemory"}
+local EXTRA_MENU_READER_IMPORTED = {"ReaderOrientation", "ReaderDirection", "ZoomReader", "SetPageAsCover", "DownloadImageToMemory"}
 
 local fade = 0
 local oldFade = 1
@@ -178,6 +178,27 @@ local function pressOption(id)
 					ChapterSaver.downloadChapter(chapter, true)
 				end
 			end
+		elseif selectedExtraMenu[id] == "DownloadUnread" then
+			Cache.addManga(selectedManga)
+			Cache.makeHistory(selectedManga)
+			local queued = 0
+			for i = 1, #chaptersList do
+				local chapter = chaptersList[i]
+				if Cache.getBookmark(chapter) ~= true and not ChapterSaver.is_downloading(chapter) and not ChapterSaver.check(chapter) then
+					ChapterSaver.downloadChapter(chapter, true)
+					queued = queued + 1
+				end
+			end
+			Notifications.push("Queued " .. queued .. " unread chapters")
+		elseif selectedExtraMenu[id] == "MarkAllRead" then
+			if #chaptersList > 0 then
+				Cache.addManga(selectedManga)
+				for i = 1, #chaptersList do
+					Cache.setBookmark(chaptersList[i], true)
+				end
+				was_bookmarks_updated = true
+				Notifications.push("Marked all chapters as read")
+			end
 		elseif selectedExtraMenu[id] == "RemoveAll" then
 			ChapterSaver.stopList(chaptersList, true)
 			for i = 1, #chaptersList do
@@ -189,44 +210,35 @@ local function pressOption(id)
 			Cache.clearBookmarks(selectedManga)
 			was_bookmarks_updated = true
 		elseif selectedExtraMenu[id] == "OpenInBrowser" then
-			if doesFileExist("ux0:data/noboru/temp/image.html") then
-				deleteFile("ux0:data/noboru/temp/image.html")
-			end
-			local file = openFile("ux0:data/noboru/temp/image.html", FCREATE)
+			local htmlPath = DATA_ROOT .. "temp/image.html"
+			local imgSrc = nil
 			if type(selectedPage) == "table" then
-				if selectedManga.ParserID == "IMPORTED" then
-					extractZip("ux0:data/noboru/" .. selectedPage.Path, selectedPage.Extract, "ux0:data/noboru/temp/page.image")
-					selectedPage = "file:///ux0:data/noboru/temp/page.image"
+				if selectedPage.Extract and selectedPage.Path then
+					local zipPath = selectedPage.Path:find("^...?0:") and selectedPage.Path or (DATA_ROOT .. selectedPage.Path)
+					extractZip(zipPath, selectedPage.Extract, DATA_ROOT .. "temp/page.image")
+					imgSrc = "file:///" .. DATA_ROOT .. "temp/page.image"
 				elseif selectedPage.Path then
-					selectedPage = "file:///ux0:data/noboru/" .. selectedPage.Path
+					local fullP = selectedPage.Path:find("^...?0:") and selectedPage.Path or (DATA_ROOT .. selectedPage.Path)
+					imgSrc = "file:///" .. fullP
 				elseif type(selectedPage.Link) == "string" then
-					if selectedPage.Link:find("^http") then
-						selectedPage = selectedPage.Link
-					else
-						selectedPage = "http://" .. selectedPage.Link
-					end
-				elseif type(selectedPage.Link) == "table" then
-					local image = {}
-					Threads.insertTask(
-						image,
-						{
-							Type = "FileDownload",
-							Link = selectedPage.Link,
-							Table = image
-						}
-					)
-					while Threads.check(image) do
-						Threads.update()
-					end
-					selectedPage = "file:///ux0:data/noboru/temp/cache.image"
-				else
-					return
+					imgSrc = selectedPage.Link:find("^http") and selectedPage.Link or ("http://" .. selectedPage.Link)
 				end
+			elseif type(selectedPage) == "string" then
+				imgSrc = selectedPage
 			end
-			local content = ([[<html><head><title>%s</title></head><body style="background-color: black;"><div style="text-align: center;"><img src="%s" width="100%%"></div></body></html>]]):format("NOBORU: " .. selectedManga.Name .. " | " .. chaptersList.Name, selectedPage)
-			writeFile(file, content, #content)
-			closeFile(file)
-			callUri("webmodal: file:///ux0:data/noboru/temp/image.html")
+			if not imgSrc then
+				return
+			end
+			if doesFileExist(htmlPath) then
+				deleteFile(htmlPath)
+			end
+			local file = openFile(htmlPath, FCREATE)
+			if file then
+				local content = ([[<html><head><title>%s</title></head><body style="background-color: black;"><div style="text-align: center;"><img src="%s" width="100%%"></div></body></html>]]):format("NoboruPlus: " .. (selectedManga.Name or "") .. " | " .. (chaptersList.Name or ""), imgSrc)
+				writeFile(file, content, #content)
+				closeFile(file)
+				callUri("webmodal: file:///" .. htmlPath)
+			end
 		elseif selectedExtraMenu[id] == "ReaderOrientation" then
 			CuSettings.changeOrientation(selectedManga)
 			Reader.updateSettings()
@@ -243,11 +255,11 @@ local function pressOption(id)
 			callUri("webmodal: " .. selectedManga.BrowserLink)
 		elseif selectedExtraMenu[id] == "ResetCover" then
 			if selectedManga and selectedManga.ParserID ~= "IMPORTED" then
-				local coverPath = "ux0:data/noboru/cache/" .. Cache.getKey(selectedManga) .. "/cover.image"
+				local coverPath = DATA_ROOT .. "cache/" .. Cache.getKey(selectedManga) .. "/cover.image"
 				if doesFileExist(coverPath) then
 					deleteFile(coverPath)
 				end
-				local customCoverPath = "ux0:data/noboru/cache/" .. Cache.getKey(selectedManga) .. "/custom_cover.image"
+				local customCoverPath = DATA_ROOT .. "cache/" .. Cache.getKey(selectedManga) .. "/custom_cover.image"
 				if doesFileExist(customCoverPath) then
 					deleteFile(customCoverPath)
 				end
@@ -259,146 +271,89 @@ local function pressOption(id)
 		elseif selectedExtraMenu[id] == "SetPageAsCover" then
 			local page = Reader.getCurrentPageImageLink()
 			if page then
-				local cacheKey = Cache.getKey(selectedManga)
-				if cacheKey == nil then
+				if not Cache.isCached(selectedManga) then
 					Cache.addManga(selectedManga)
-					cacheKey = Cache.getKey(selectedManga)
-					if cacheKey == nil then
-						return
-					end
-					Cache.save()
 				end
-				local tempTable = {}
-				if page.Extract then
+				local cacheKey = Cache.getKey(selectedManga)
+				local destCover = DATA_ROOT .. "cache/" .. cacheKey .. "/custom_cover.image"
+				if page.Extract and page.Path then
+					local zipPath = page.Path:find("^...?0:") and page.Path or (DATA_ROOT .. page.Path)
+					extractZip(zipPath, page.Extract, destCover)
+					CustomCovers.setMangaCover(selectedManga, { Path = destCover })
+					selectedManga.ImageDownload = nil
+					Notifications.push(Language[Settings.Language].NOTIFICATIONS.COVER_SET_COMPLETED)
 				elseif page.Path then
+					local srcPath = page.Path:find("^...?0:") and page.Path or (DATA_ROOT .. page.Path)
 					CustomCovers.setMangaCover(selectedManga, page)
-					copyFile(page.Path:find("^...?0:") and page.Path or ("ux0:data/noboru/" .. page.Path), "ux0:data/noboru/cache/" .. cacheKey .. "/custom_cover.image")
+					copyFile(srcPath, destCover)
+					selectedManga.ImageDownload = nil
 					Notifications.push(Language[Settings.Language].NOTIFICATIONS.COVER_SET_COMPLETED)
 				elseif page.ParserID then
 					CustomCovers.setMangaCover(selectedManga, page)
-					Threads.insertTask(
-						tempTable,
-						{
-							Type = "function",
-							OnComplete = function()
-								ParserManager.getPageImage(page.ParserID, page.Link, tempTable)
-								while (ParserManager.check(tempTable)) do
-									coroutine.yield(false)
-								end
-								Threads.insertTask(
-									tempTable,
-									{
-										Type = "FileDownload",
-										Link = tempTable.Link,
-										Path = "ux0:data/noboru/cache/" .. cacheKey .. "/custom_cover.image",
-										OnComplete = function()
-											Notifications.push(Language[Settings.Language].NOTIFICATIONS.COVER_SET_COMPLETED)
-										end
-									}
-								)
-							end
-						}
-					)
+					ParserManager.resolvePageAndDownload(page.ParserID, page.Link, destCover, function()
+						selectedManga.ImageDownload = nil
+						Notifications.push(Language[Settings.Language].NOTIFICATIONS.COVER_SET_COMPLETED)
+					end)
 				elseif page.Link then
 					CustomCovers.setMangaCover(selectedManga, page)
+					local tempTable = {}
 					Threads.insertTask(
 						tempTable,
 						{
 							Type = "FileDownload",
 							Link = page.Link,
-							Path = "ux0:data/noboru/cache/" .. cacheKey .. "/custom_cover.image",
+							Path = destCover,
 							OnComplete = function()
+								selectedManga.ImageDownload = nil
 								Notifications.push(Language[Settings.Language].NOTIFICATIONS.COVER_SET_COMPLETED)
 							end
 						}
 					)
-				else
-					return
 				end
 			end
 		elseif selectedExtraMenu[id] == "DownloadImageToMemory" then
 			local page = Reader.getCurrentPageImageLink()
 			if page then
-				local drive = Settings.SaveDataPath
-				local tempTable = {}
+				local drive = Settings.getSaveDrivePath()
 				local h, mn, s = getTime()
 				local _, d, mo, y = getDate()
-				if #tostring(d) == 1 then
-					d = "0" .. tostring(d)
-				end
-				if #tostring(mo) == 1 then
-					mo = "0" .. tostring(mo)
-				end
-				if #tostring(h) == 1 then
-					h = "0" .. tostring(h)
-				end
-				if #tostring(mn) == 1 then
-					mn = "0" .. tostring(mn)
-				end
-				if #tostring(s) == 1 then
-					s = "0" .. tostring(s)
-				end
-				local unique_name = y .. "." .. mo .. "." .. d .. "-" .. h .. "." .. mn .. "." .. s
+				local unique_name = string.format("%04d.%02d.%02d-%02d.%02d.%02d", y, mo, d, h, mn, s)
 				if unique_name ~= last_unique then
 					last_unique = unique_name
-					if page.Extract then
-					elseif page.Path then
-						copyFile(page.Path:find("^...?0:") and page.Path or ("ux0:data/noboru/" .. page.Path), drive .. ":data/noboru/pictures/" .. unique_name .. ".image")
-						local f = getImageFormat(drive..":data/noboru/pictures/" .. unique_name .. ".image")
-						if f ~= nil then
-							rename(drive .. ":data/noboru/pictures/" .. unique_name .. ".image", drive .. ":data/noboru/pictures/" .. unique_name .. "." .. f)
-							Notifications.push(string.format(Language[Settings.Language].NOTIFICATIONS.END_DOWNLOAD, "image", drive .. ":data/noboru/pictures/" .. unique_name .. "." .. f), 1000)
+					local picBase = drive .. ":" .. DATA_SUBDIR .. "/pictures/" .. unique_name
+					local tmpPic = picBase .. ".image"
+					local function finalizeSavedPic()
+						if doesFileExist(tmpPic) then
+							local f = getImageFormat(tmpPic)
+							local finalPath = tmpPic
+							if f ~= nil and f ~= "" then
+								finalPath = picBase .. "." .. f
+								rename(tmpPic, finalPath)
+							end
+							Notifications.push(string.format(Language[Settings.Language].NOTIFICATIONS.END_DOWNLOAD, "image", finalPath), 1000)
 						end
+					end
+					if page.Extract and page.Path then
+						local zipPath = page.Path:find("^...?0:") and page.Path or (DATA_ROOT .. page.Path)
+						extractZip(zipPath, page.Extract, tmpPic)
+						finalizeSavedPic()
+					elseif page.Path then
+						local srcPath = page.Path:find("^...?0:") and page.Path or (DATA_ROOT .. page.Path)
+						copyFile(srcPath, tmpPic)
+						finalizeSavedPic()
 					elseif page.ParserID then
-						Threads.insertTask(
-							tempTable,
-							{
-								Type = "function",
-								OnComplete = function()
-									ParserManager.getPageImage(page.ParserID, page.Link, tempTable)
-									while (ParserManager.check(tempTable)) do
-										coroutine.yield(false)
-									end
-									Threads.insertTask(
-										tempTable,
-										{
-											Type = "FileDownload",
-											Link = tempTable.Link,
-											Path = drive .. ":data/noboru/pictures/" .. unique_name .. ".image",
-											OnComplete = function()
-												if doesFileExist(drive .. ":data/noboru/pictures/" .. unique_name .. ".image") then
-													local f = getImageFormat(drive .. ":data/noboru/pictures/" .. unique_name .. ".image")
-													if f ~= nil then
-														rename(drive .. ":data/noboru/pictures/" .. unique_name .. ".image", drive .. ":data/noboru/pictures/" .. unique_name .. "." .. f)
-													end
-													Notifications.push(string.format(Language[Settings.Language].NOTIFICATIONS.END_DOWNLOAD, "image", drive .. ":data/noboru/pictures/" .. unique_name .. "." .. f), 1000)
-												end
-											end
-										}
-									)
-								end
-							}
-						)
+						ParserManager.resolvePageAndDownload(page.ParserID, page.Link, tmpPic, finalizeSavedPic)
 					elseif page.Link then
+						local tempTable = {}
 						Threads.insertTask(
 							tempTable,
 							{
 								Type = "FileDownload",
 								Link = page.Link,
-								Path = drive .. ":data/noboru/pictures/" .. unique_name .. ".image",
-								OnComplete = function()
-									if doesFileExist(drive .. ":data/noboru/pictures/" .. unique_name .. ".image") then
-										local f = getImageFormat(drive .. ":data/noboru/pictures/" .. unique_name .. ".image")
-										if f ~= nil then
-											rename(drive .. ":data/noboru/pictures/" .. unique_name .. ".image", drive .. ":data/noboru/pictures/" .. unique_name .. "." .. f)
-										end
-										Notifications.push(string.format(Language[Settings.Language].NOTIFICATIONS.END_DOWNLOAD, "image", drive .. ":data/noboru/pictures/" .. unique_name .. "." .. f), 1000)
-									end
-								end
+								Path = tmpPic,
+								OnComplete = finalizeSavedPic
 							}
 						)
-					else
-						return
 					end
 				end
 			end
@@ -429,9 +384,7 @@ function Extra.input(oldPad, pad, oldTouch, touch)
 					local id = math.floor((slider.Y + oldTouch.y - extraMenuYDrawStart) / 80) + 1
 					pressOption(id)
 					if mode == "setLanguage" then
-						if mode == "setLanguage" then
-							updateLanguagePick()
-						end
+						updateLanguagePick()
 					end
 				end
 			end
@@ -498,24 +451,26 @@ function Extra.draw()
 		local Alpha = 255 * M
 		local start = math.max(1, math.floor(slider.Y / 80) + 1)
 		local shift = (1 - M) * 544
-		local whiteColor = Color.new(255, 255, 255, Alpha)
-		local blackColor = Color.new(0, 0, 0, Alpha)
+		local bgBase = (Themes[Settings.Theme] and Themes[Settings.Theme].COLOR_MODAL_BG) or COLOR_BACK
+		local textBase = (Themes[Settings.Theme] and Themes[Settings.Theme].COLOR_MODAL_TEXT) or COLOR_FONT
+		local modalBgColor = CloneColorWithNewAlpha(bgBase, Alpha)
+		local modalTextColor = CloneColorWithNewAlpha(textBase, Alpha)
 		local y = shift - slider.Y + start * 80 + extraMenuYDrawStart
 		local optionsListCount = #selectedExtraMenu
 		Graphics.fillRect(0, 960, 0, 544, Color.new(0, 0, 0, 150 * M))
-		Graphics.fillRect(480 - maxExtraMenuWidth / 2, 480 + maxExtraMenuWidth / 2, extraMenuYDrawStart + shift, extraMenuYDrawStart + 80 * optionsListCount + shift - 1, whiteColor)
+		Graphics.fillRect(480 - maxExtraMenuWidth / 2, 480 + maxExtraMenuWidth / 2, extraMenuYDrawStart + shift, extraMenuYDrawStart + 80 * optionsListCount + shift - 1, modalBgColor)
 		for i = start, math.min(optionsListCount, start + 8) do
 			local optionText = Language[Settings.Language].SETTINGS[selectedExtraMenu[i]] or Language[Settings.Language].EXTRA[selectedExtraMenu[i]] or selectedExtraMenu[i]
 			if selectedExtraMenu[i] == "ReaderOrientation" then
-				optionText = optionText .. ": " .. Language[Settings.Language].READER[customSettings.Orientation]
+				optionText = optionText .. ": " .. (Language[Settings.Language].READER[customSettings.Orientation] or customSettings.Orientation)
 			elseif selectedExtraMenu[i] == "ReaderDirection" then
-				optionText = optionText .. ": " .. Language[Settings.Language].READER[customSettings.ReaderDirection]
+				optionText = optionText .. ": " .. (Language[Settings.Language].READER[customSettings.ReaderDirection] or customSettings.ReaderDirection)
 			elseif selectedExtraMenu[i] == "ZoomReader" then
-				optionText = optionText .. ": " .. Language[Settings.Language].READER[customSettings.ZoomReader]
+				optionText = optionText .. ": " .. (Language[Settings.Language].READER[customSettings.ZoomReader] or customSettings.ZoomReader)
 			end
-			Font.print(BONT16, 480 - Font.getTextWidth(BONT16, optionText) / 2, y + 28 - 79, optionText, blackColor)
+			Font.print(BONT16, 480 - Font.getTextWidth(BONT16, optionText) / 2, y + 28 - 79, optionText, modalTextColor)
 			if i == slider.ItemID then
-				Graphics.fillRect(480 - maxExtraMenuWidth / 2, 480 + maxExtraMenuWidth / 2, y - 79, y, Color.new(0, 0, 0, 24 * M))
+				Graphics.fillRect(480 - maxExtraMenuWidth / 2, 480 + maxExtraMenuWidth / 2, y - 79, y, Color.new(128, 128, 128, 48 * M))
 			end
 			y = y + 80
 		end
@@ -530,9 +485,9 @@ function Extra.draw()
 			end
 		end
 		if #selectedExtraMenu > 6 then
-			Graphics.fillRect(480 + maxExtraMenuWidth / 2, 480 + maxExtraMenuWidth / 2 + 10, 0 + shift, 544 + shift, whiteColor)
+			Graphics.fillRect(480 + maxExtraMenuWidth / 2, 480 + maxExtraMenuWidth / 2 + 10, 0 + shift, 544 + shift, modalBgColor)
 			local h = #selectedExtraMenu * 80 / 540
-			Graphics.fillRect(480 + maxExtraMenuWidth / 2 + 2, 480 + maxExtraMenuWidth / 2 + 8, 2 + (slider.Y) / h + shift, 2 + (slider.Y + 544) / h + shift, blackColor)
+			Graphics.fillRect(480 + maxExtraMenuWidth / 2 + 2, 480 + maxExtraMenuWidth / 2 + 8, 2 + (slider.Y) / h + shift, 2 + (slider.Y + 544) / h + shift, modalTextColor)
 		end
 	end
 end

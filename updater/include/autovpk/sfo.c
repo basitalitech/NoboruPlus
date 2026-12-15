@@ -91,7 +91,12 @@ int setSfoString(void *buffer, const char *name, const char *string) {
   int i;
   for (i = 0; i < header->count; i++) {
     if (strcmp(buffer + header->keyofs + entries[i].nameofs, name) == 0) {
-      strcpy(buffer + header->valofs + entries[i].dataofs, string);
+      if (entries[i].totalsize == 0)
+        return -1;
+      char *dest = (char *)buffer + header->valofs + entries[i].dataofs;
+      memset(dest, 0, entries[i].totalsize);
+      strncpy(dest, string, entries[i].totalsize - 1);
+      dest[entries[i].totalsize - 1] = '\0';
       return 0;
     }
   }

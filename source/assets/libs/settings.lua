@@ -1,7 +1,7 @@
 Settings = {
 	Language = "Default",
-	Theme = "Light",
-	Version = 0.911,
+	Theme = "Dark",
+	Version = "1.0.0",
 	NSFW = false,
 	Orientation = "Horizontal",
 	ZoomReader = "Smart",
@@ -31,10 +31,18 @@ Settings = {
 	FavouriteParsers = {},
 	AnimatedGif = false,
 	SaveDataPath = "ux0",
-	LoadSummary = true
+	LoadSummary = true,
+	WebtoonScroll = true,
+	DoublePage = false,
+	ReaderFilter = "None",
+	ShowStatusBar = true,
+	ParserRepoURL = "https://api.github.com/repos/basitalitech/NoboruPlus-parsers/contents/parsers",
+	ServerType = "None",
+	ServerURL = "http://192.168.1.100:4567",
+	ServerAuth = ""
 }
 
-NSFWLock = System.doesFileExist("ux0:data/noboru/.lock")
+NSFWLock = System.doesFileExist(DATA_ROOT .. ".lock")
 
 local settingsDefaults = table.clone(Settings)
 
@@ -79,14 +87,15 @@ local function setTheme(name)
 	end
 end
 
----Unpacks downloaded NOBORU.vpk and installing it
+---Unpacks downloaded NoboruPlus.vpk and installs it via NOBPLUPDT
 local function UpdateApp()
 	local notify = Notifications ~= nil
-	if doesFileExist("ux0:data/noboru/NOBORU.vpk") then
-		local fh = openFile("ux0:data/noboru/NOBORU.vpk", FREAD)
+	local vpkPath = DATA_ROOT .. "NoboruPlus.vpk"
+	if doesFileExist(vpkPath) then
+		local fh = openFile(vpkPath, FREAD)
 		if sizeFile(fh) < 1000 then
 			closeFile(fh)
-			deleteFile("ux0:data/noboru/NOBORU.vpk")
+			deleteFile(vpkPath)
 			if notify then
 				Notifications.push(Language[settings.Language].SETTINGS.FailedToUpdate)
 				is_app_updating = false
@@ -94,7 +103,7 @@ local function UpdateApp()
 			return
 		end
 		closeFile(fh)
-		removeDirectory("ux0:data/noboru/NOBORU")
+		removeDirectory(DATA_ROOT .. "NOBORUPLUS")
 		if notify then
 			Notifications.push(Language[settings.Language].SETTINGS.UnzipingVPK)
 			Notifications.push(Language[settings.Language].SETTINGS.PleaseWait, 60000)
@@ -103,18 +112,18 @@ local function UpdateApp()
 			"ExtractingApp",
 			{
 				Type = "UnZip",
-				DestPath = "ux0:data/noboru/NOBORU",
-				Path = "NOBORU.vpk",
+				DestPath = DATA_ROOT .. "NOBORUPLUS",
+				Path = "NoboruPlus.vpk",
 				OnComplete = function()
-					deleteFile("ux0:data/noboru/NOBORU.vpk")
-					removeDirectory("ux0:data/noboru/pkg")
-					createDirectory("ux0:data/noboru/pkg")
-					createDirectory("ux0:data/noboru/pkg/sce_sys")
-					copyFile("app0:updater/eboot.bin", "ux0:data/noboru/pkg/eboot.bin")
-					copyFile("app0:updater/param.sfo", "ux0:data/noboru/pkg/sce_sys/param.sfo")
-					installApp("ux0:data/noboru/pkg")
-					removeDirectory("ux0:data/noboru/pkg")
-					launchApp("NOBORUPDT")
+					deleteFile(vpkPath)
+					removeDirectory(DATA_ROOT .. "pkg")
+					createDirectory(DATA_ROOT .. "pkg")
+					createDirectory(DATA_ROOT .. "pkg/sce_sys")
+					copyFile("app0:updater/eboot.bin", DATA_ROOT .. "pkg/eboot.bin")
+					copyFile("app0:updater/param.sfo", DATA_ROOT .. "pkg/sce_sys/param.sfo")
+					installApp(DATA_ROOT .. "pkg")
+					removeDirectory(DATA_ROOT .. "pkg")
+					launchApp(UPDATER_TITLE_ID)
 					is_app_updating = false
 				end
 			}
@@ -135,7 +144,7 @@ function Settings.toggleFavouriteParser(Parser)
 end
 
 function Settings.getSaveDrivePath()
-	if settings.SaveDataPath == "uma0" and not doesDirExist("uma0:data/noboru") then
+	if settings.SaveDataPath == "uma0" and not doesDirExist(UMA0_ROOT) then
 		return "ux0"
 	else
 		return settings.SaveDataPath
@@ -162,12 +171,19 @@ local settingsListTree = {
 	Catalogs = {
 		"ShowNSFW",
 		"HideInOffline",
-		"PreferredCatalogLanguage"
+		"PreferredCatalogLanguage",
+		"ParserRepoURL",
+		"ServerType",
+		"ServerURL",
+		"ServerAuth"
 	},
 	Reader = {
 		"ReaderOrientation",
 		"ZoomReader",
 		"ReaderDirection",
+		"WebtoonScroll",
+		"DoublePage",
+		"ReaderFilter",
 		"DoubleTapReader",
 		"PressEdgesToChangePage",
 		"AnimatedGif"
@@ -182,6 +198,7 @@ local settingsListTree = {
 	},
 	Data = {
 		"SaveDataPath",
+		"MigrateFromNoboru",
 		"ClearLibrary",
 		"ClearCache",
 		"ClearAllCache",
@@ -190,6 +207,7 @@ local settingsListTree = {
 	},
 	AdvancedChaptersDeletion = {},
 	Other = {
+		"ShowStatusBar",
 		"SkipFontLoading",
 		"ChapterSorting",
 		"SilentDownloads",
@@ -200,10 +218,7 @@ local settingsListTree = {
 		"ShowVersion",
 		"CheckUpdate",
 		"ShowAuthor",
-		"SupportDev",
-		"DonatorsList",
-		"Translators",
-		DonatorsList = {}
+		"Translators"
 	},
 	Controls = {
 		"SwapXO",
@@ -250,68 +265,90 @@ local function setSetting(source, settingName, values)
 	end
 end
 
-local SETTINGS_SAVE_PATH = "ux0:data/noboru/settings.ini"
+local SETTINGS_SAVE_PATH = DATA_ROOT .. "settings.ini"
 
----Loads settings from `ux0:data/noboru/settings.ini`
+---Loads settings from `ux0:data/noboruplus/settings.ini` safely
 function settings.load()
-	if doesFileExist(SETTINGS_SAVE_PATH) then
-		local fh = openFile(SETTINGS_SAVE_PATH, FREAD)
-		local suc = load("local " .. readFile(fh, sizeFile(fh)) .. " return Settings")
-		if suc then
-			local new = suc()
-			if type(new) == "table" then
-				setSetting(new, "Language", Language)
-				if Language[settings.Language] == nil then
-					settings.Language = "Default"
-				end
-				if NSFWLock then
-					setSetting(new, "NSFW", { false })
-					if settingsListTree and settingsListTree.Catalogs and settingsListTree.Catalogs[1] then
-						table.remove(settingsListTree.Catalogs, 1)
-						for k, v in pairs(Language) do
-							Language[k].SETTINGS_DESCRIPTION.Catalogs = nil
-						end
-					end
-				else
-					setSetting(new, "NSFW", { true, false })
-				end
-				setSetting(new, "SkipFontLoad", { true, false })
-				setSetting(new, "Orientation", { "Horizontal", "Vertical" })
-				setSetting(new, "ZoomReader", { "Width", "Height", "Smart" })
-				setSetting(new, "ReaderDirection", { "LEFT", "RIGHT", "DOWN" })
-				setSetting(new, "KeyType", { "JP", "EU" })
-				setSetting(new, "HideInOffline", { true, false })
-				setSetting(new, "DoubleTapReader", { true, false })
-				setSetting(new, "Theme", Themes)
-				setSetting(new, "ParserLanguage", GetParserLanguages())
-				setSetting(new, "LibrarySorting", { "Date added", "A-Z", "Z-A" })
-				setSetting(new, "ChapterSorting", { "1->N", "N->1" })
-				setSetting(new, "RefreshLibAtStart", { true, false })
-				setSetting(new, "ChangingPageButtons", { "DPAD", "LR" })
-				setSetting(new, "LeftStickDeadZone", DeadZoneValues)
-				setSetting(new, "LeftStickSensitivity", SensitivityValues)
-				setSetting(new, "RightStickDeadZone", DeadZoneValues)
-				setSetting(new, "RightStickSensitivity", SensitivityValues)
-				setSetting(new, "SilentDownloads", { true, false })
-				setSetting(new, "UseProxy", { true, false })
-				setSetting(new, "ProxyIP", {})
-				setSetting(new, "ProxyPort", {})
-				setSetting(new, "UseProxyAuth", { true, false })
-				setSetting(new, "ProxyAuth", {})
-				setSetting(new, "SkipCacheChapterChecking", { true, false })
-				setSetting(new, "ConnectionTime", {})
-				setSetting(new, "FavouriteParsers", {})
-				setSetting(new, "SaveDataPath", { "ux0", "uma0" })
-				setSetting(new, "PressEdgesToChangePage", { true, false })
-				setSetting(new, "AnimatedGif", { true, false })
-				setSetting(new, "LoadSummary", { true, false })
+	local new, ok = Storage.loadTableSafe(
+		SETTINGS_SAVE_PATH,
+		{},
+		function(raw)
+			if raw:find("^%s*return%s") then
+				return raw
 			end
+			return "local " .. raw .. " return Settings"
 		end
-		closeFile(fh)
+	)
+	if ok and type(new) == "table" then
+		setSetting(new, "Language", Language)
+		if Language[settings.Language] == nil then
+			settings.Language = "Default"
+		end
+		if NSFWLock then
+			setSetting(new, "NSFW", { false })
+			if settingsListTree and settingsListTree.Catalogs and settingsListTree.Catalogs[1] == "ShowNSFW" then
+				table.remove(settingsListTree.Catalogs, 1)
+				for k, _ in pairs(Language) do
+					Language[k].SETTINGS_DESCRIPTION.Catalogs = nil
+				end
+			end
+		else
+			setSetting(new, "NSFW", { true, false })
+		end
+		setSetting(new, "SkipFontLoad", { true, false })
+		setSetting(new, "Orientation", { "Horizontal", "Vertical", "Vertical270" })
+		setSetting(new, "ZoomReader", { "Width", "Height", "Smart" })
+		setSetting(new, "ReaderDirection", { "LEFT", "RIGHT", "DOWN" })
+		setSetting(new, "KeyType", { "JP", "EU" })
+		setSetting(new, "HideInOffline", { true, false })
+		setSetting(new, "DoubleTapReader", { true, false })
+		setSetting(new, "Theme", Themes)
+		setSetting(new, "ParserLanguage", GetParserLanguages())
+		setSetting(new, "LibrarySorting", { "Date added", "A-Z", "Z-A", "Unread" })
+		setSetting(new, "ChapterSorting", { "1->N", "N->1" })
+		setSetting(new, "RefreshLibAtStart", { true, false })
+		setSetting(new, "ChangingPageButtons", { "DPAD", "LR" })
+		setSetting(new, "LeftStickDeadZone", DeadZoneValues)
+		setSetting(new, "LeftStickSensitivity", SensitivityValues)
+		setSetting(new, "RightStickDeadZone", DeadZoneValues)
+		setSetting(new, "RightStickSensitivity", SensitivityValues)
+		setSetting(new, "SilentDownloads", { true, false })
+		setSetting(new, "UseProxy", { true, false })
+		setSetting(new, "ProxyIP", {})
+		setSetting(new, "ProxyPort", {})
+		setSetting(new, "UseProxyAuth", { true, false })
+		setSetting(new, "ProxyAuth", {})
+		setSetting(new, "SkipCacheChapterChecking", { true, false })
+		if tonumber(new.ConnectionTime) and tonumber(new.ConnectionTime) > 0 then
+			settings.ConnectionTime = tonumber(new.ConnectionTime)
+		end
+		if type(new.FavouriteParsers) == "table" then
+			settings.FavouriteParsers = new.FavouriteParsers
+		end
+		setSetting(new, "SaveDataPath", { "ux0", "uma0" })
+		setSetting(new, "PressEdgesToChangePage", { true, false })
+		setSetting(new, "AnimatedGif", { true, false })
+		setSetting(new, "LoadSummary", { true, false })
+		setSetting(new, "WebtoonScroll", { true, false })
+		setSetting(new, "DoublePage", { true, false })
+		setSetting(new, "ReaderFilter", { "None", "Dim", "Sepia", "Invert" })
+		setSetting(new, "ShowStatusBar", { true, false })
+		if type(new.ParserRepoURL) == "string" and new.ParserRepoURL ~= "" then
+			settings.ParserRepoURL = new.ParserRepoURL
+		end
+		setSetting(new, "ServerType", { "None", "Suwayomi", "Komga", "Kavita", "OPDS" })
+		if type(new.ServerURL) == "string" then
+			settings.ServerURL = new.ServerURL
+		end
+		if type(new.ServerAuth) == "string" then
+			settings.ServerAuth = new.ServerAuth
+		end
 	end
-	settings.save()
+	if not doesFileExist(SETTINGS_SAVE_PATH) then
+		settings.save()
+	end
 	GenPanels()
-	Network.setConnectionTime(settings.ConnectionTime or 10)
+	Network.setConnectionTime(tonumber(settings.ConnectionTime) or 10)
 	SCE_CTRL_CROSS = settings.KeyType == "JP" and circle or cross
 	SCE_CTRL_CIRCLE = settings.KeyType == "JP" and cross or circle
 	SCE_CTRL_RIGHTPAGE = settings.ChangingPageButtons == "DPAD" and SCE_CTRL_RIGHT or SCE_CTRL_RTRIGGER
@@ -323,21 +360,15 @@ function settings.load()
 	setTheme(settings.Theme)
 end
 
----Saves settings in `ux0:data/noboru/settings.ini`
+---Saves settings in `ux0:data/noboruplus/settings.ini` atomically
 function settings.save()
-	if doesFileExist(SETTINGS_SAVE_PATH) then
-		deleteFile(SETTINGS_SAVE_PATH)
-	end
-	local fh = openFile(SETTINGS_SAVE_PATH, FCREATE)
 	local copiedSettings = {}
 	for k, v in pairs(settings) do
-		if type(v) ~= "function" and k ~= "Version" then
+		if type(v) ~= "function" and k ~= "Version" and k ~= "LateVersion" then
 			copiedSettings[k] = v
 		end
 	end
-	local saveSettingsContent = "Settings = " .. table.serialize(copiedSettings)
-	writeFile(fh, saveSettingsContent, #saveSettingsContent)
-	closeFile(fh)
+	Storage.saveTableAtomic(SETTINGS_SAVE_PATH, copiedSettings, "Settings = ", false)
 end
 
 ---@return table
@@ -390,11 +421,13 @@ function settings.setTab(mode)
 						possibilities[ChapterSaver.getKey(chapter)] = chapter
 					end
 				end
-				local drives = { "ux0:", "uma0" }
+				local drives = { "ux0:", "uma0:" }
 				local t = {}
 				for _, drive in ipairs(drives) do
-					if doesDirExist(drive) then
-						for _, v in pairs(listDirectory(drive .. "data/noboru/chapters")) do
+					local chaptersDir = drive .. DATA_SUBDIR .. "/chapters"
+					if doesDirExist(chaptersDir) then
+						local entries = listDirectory(chaptersDir) or {}
+						for _, v in ipairs(entries) do
 							if v.directory and not v.name:find("^IMPORTED") then
 								if possibilities[v.name] then
 									local manga = possibilities[v.name].Manga
@@ -403,7 +436,7 @@ function settings.setTab(mode)
 										name = (GetParserByID(manga.ParserID) and GetParserByID(manga.ParserID).Name or "Unknown Catalog") .. " - " .. manga.Name,
 										info = chapter.Name,
 										type = "savedChapter",
-										chapterPath = drive .. "data/noboru/chapters/" .. v.name,
+										chapterPath = chaptersDir .. "/" .. v.name,
 										key = v.name
 									}
 								else
@@ -411,7 +444,7 @@ function settings.setTab(mode)
 										name = "Unknown Manga ID: " .. (v.name:match("^([^_]+)_") or "UNKNOWN"),
 										info = v.name:match("^[^_]+_(.+)$") or v.name,
 										type = "savedChapter",
-										chapterPath = drive .. "data/noboru/chapters/" .. v.name,
+										chapterPath = chaptersDir .. "/" .. v.name,
 										key = v.name
 									}
 								end
@@ -453,8 +486,8 @@ end
 ---Deletes `mode` submenu from settings
 function settings.delTab(mode)
 	if settingsListCurrentNodeName == "AdvancedChaptersDeletion" then
-		for k, v in pairs(settingsListCurrentNode) do
-			if v.chapterPath == mode.chapterPath then
+		for k = #settingsListCurrentNode, 1, -1 do
+			if settingsListCurrentNode[k].chapterPath == mode.chapterPath then
 				table.remove(settingsListCurrentNode, k)
 			end
 		end
@@ -489,18 +522,19 @@ local lastVpkLink
 local lastVpkSize = "NaN"
 local changesText
 
----Starting update for NOBORU Application
+---Starting update for NoboruPlus Application
 function settings.updateApp()
 	if Threads.netActionUnSafe(Network.isWifiEnabled) then
 		if lastVpkLink then
 			is_app_updating = true
 			Notifications.push(Language[settings.Language].SETTINGS.PleaseWait)
+			local fullLink = lastVpkLink:find("^https?://") and lastVpkLink or ("https://github.com" .. lastVpkLink)
 			Threads.insertTask(
 				"DownloadAppUpdate",
 				{
 					Type = "FileDownload",
-					Link = "https://github.com" .. lastVpkLink,
-					Path = "NOBORU.vpk",
+					Link = fullLink,
+					Path = "NoboruPlus.vpk",
 					OnComplete = function()
 						UpdateApp()
 					end
@@ -534,7 +568,7 @@ SettingsFunctions = {
 		settings.HideInOffline = not settings.HideInOffline
 	end,
 	ReaderOrientation = function()
-		settings.Orientation = table.next(settings.Orientation, { "Horizontal", "Vertical" })
+		settings.Orientation = table.next(settings.Orientation, { "Horizontal", "Vertical", "Vertical270" })
 	end,
 	ZoomReader = function()
 		settings.ZoomReader = table.next(settings.ZoomReader, { "Width", "Height", "Smart" })
@@ -567,48 +601,39 @@ SettingsFunctions = {
 				"CheckLatestVersion",
 				{
 					Type = "StringRequest",
-					Link = "https://github.com/Creckeryop/NOBORU/releases/latest",
+					Link = "https://api.github.com/repos/basitalitech/NoboruPlus/releases/latest",
+					Header1 = "Accept: application/vnd.github+json",
 					Table = file,
 					Index = "string",
 					OnComplete = function()
-						local content = file.string or ""
-						local tag = content:match("releases/tag/([0-9.]+)")
-
-						if tag == nil then
+						local data = JSON.decode(file.string or "")
+						if type(data) ~= "table" or not data.tag_name then
 							return
 						end
-
-						local latestVersion = tonumber(tag)
-						if latestVersion == nil then
-							return
-						end
-
-						local assetsFile = {}
-						Threads.insertTask(
-							"LoadAssetsData",
-							{
-								Type = "StringRequest",
-								Link = "https://github.com/Creckeryop/NOBORU/releases/expanded_assets/" .. tag,
-								Table = assetsFile,
-								Index = "string",
-								OnComplete = function ()
-									local assetsContent = assetsFile.string or ""
-									local link = assetsContent:match('href="([^"]-%.vpk)"') or ""
-									local late = link:match("/([^/]-)/[^/]-%.vpk")
-									if late then
-										lastVpkLink = link
-										lastVpkSize = assetsContent:match(">([0-9.]* MB)<") or "NaN"
-										settings.LateVersion = latestVersion or settings.LateVersion
-										local body = content:match('markdown%-body[^>]-">(.-)</div>') or ""
-										changesText = body:gsub("\n+%s-(%S)", "\n%1"):gsub("<li>", " * "):gsub("<[^>]->", ""):gsub("\n\n", "\n"):gsub("^\n", ""):gsub("%s+$", "") or ""				
-										if settings.LateVersion and settings.Version and tonumber(settings.LateVersion) > tonumber(settings.Version) then
-											Changes.load(Language[settings.Language].NOTIFICATIONS.NEW_UPDATE_AVAILABLE .. " : " .. settings.LateVersion .. "\n" .. Language[settings.Language].SETTINGS.CurrentVersionIs .. settings.Version .. "\n\n" .. changesText)
-											Notifications.push(Language[settings.Language].NOTIFICATIONS.NEW_UPDATE_AVAILABLE .. " " .. settings.LateVersion)
-										end
+						local latestTag = tostring(data.tag_name):gsub("^v", "")
+						local vpkUrl, vpkSizeStr = nil, "NaN"
+						if type(data.assets) == "table" then
+							for i = 1, #data.assets do
+								local asset = data.assets[i]
+								if asset and type(asset.name) == "string" and asset.name:lower():find("%.vpk$") then
+									vpkUrl = asset.browser_download_url
+									if type(asset.size) == "number" then
+										vpkSizeStr = BytesToStr(asset.size)
 									end
+									break
 								end
-							}
-						)
+							end
+						end
+						if vpkUrl then
+							lastVpkLink = vpkUrl
+							lastVpkSize = vpkSizeStr
+							settings.LateVersion = latestTag
+							changesText = tostring(data.body or ""):gsub("\r\n", "\n"):gsub("%s+$", "")
+							if CompareSemver(settings.LateVersion, settings.Version) > 0 then
+								Changes.load(Language[settings.Language].NOTIFICATIONS.NEW_UPDATE_AVAILABLE .. " : " .. settings.LateVersion .. "\n" .. Language[settings.Language].SETTINGS.CurrentVersionIs .. settings.Version .. "\n\n" .. changesText)
+								Notifications.push(Language[settings.Language].NOTIFICATIONS.NEW_UPDATE_AVAILABLE .. " " .. settings.LateVersion)
+							end
+						end
 					end
 				}
 			)
@@ -616,23 +641,11 @@ SettingsFunctions = {
 			Notifications.push(Language[settings.Language].SETTINGS.NoConnection)
 		end
 	end,
-	CheckDonators = function()
-		if Threads.netActionUnSafe(Network.isWifiEnabled) then
-			Threads.insertTask(
-				"CheckDonators",
-				{
-					Type = "FileDownload",
-					Link = "https://creckeryop.github.io/DONATIONS.md",
-					Path = "ux0:data/noboru/donators"
-				}
-			)
-		end
-	end,
 	GetLastVpkSize = function()
 		return lastVpkSize
 	end,
 	ShowAuthor = function()
-		Notifications.push(Language[Settings.Language].NOTIFICATIONS.DEVELOPER_THING .. "\nhttps://github.com/Creckeryop/NOBORU")
+		Notifications.push("NoboruPlus by basitalitech (fork of Creckeryop/NOBORU)\nhttps://github.com/basitalitech/NoboruPlus")
 	end,
 	SwapXO = function()
 		settings.KeyType = table.next(settings.KeyType, { "JP", "EU" })
@@ -644,7 +657,7 @@ SettingsFunctions = {
 		ChangeNSFW()
 	end,
 	LibrarySorting = function()
-		settings.LibrarySorting = table.next(settings.LibrarySorting, { "Date added", "A-Z", "Z-A" })
+		settings.LibrarySorting = table.next(settings.LibrarySorting, { "Date added", "A-Z", "Z-A", "Unread" })
 	end,
 	ChapterSorting = function()
 		settings.ChapterSorting = table.next(settings.ChapterSorting, { "1->N", "N->1" })
@@ -747,7 +760,7 @@ SettingsFunctions = {
 		if Keyboard.getState() == FINISHED then
 			local new_time = tonumber(Keyboard.getInput())
 			if new_time and new_time > 0 then
-				settings.ConnectionTime = Keyboard.getInput()
+				settings.ConnectionTime = new_time
 				Network.setConnectionTime(settings.ConnectionTime or 10)
 			end
 		end
@@ -764,5 +777,81 @@ SettingsFunctions = {
 	end,
 	LoadSummary = function()
 		settings.LoadSummary = not settings.LoadSummary
+	end,
+	WebtoonScroll = function()
+		settings.WebtoonScroll = not settings.WebtoonScroll
+	end,
+	DoublePage = function()
+		settings.DoublePage = not settings.DoublePage
+	end,
+	ReaderFilter = function()
+		settings.ReaderFilter = table.next(settings.ReaderFilter, { "None", "Dim", "Sepia", "Invert" })
+	end,
+	ShowStatusBar = function()
+		settings.ShowStatusBar = not settings.ShowStatusBar
+	end,
+	MigrateFromNoboru = function()
+		local ok, msg = Storage.migrateFromNoboru()
+		Notifications.push(msg, 3000)
+		if ok then
+			Settings.save()
+		end
+	end,
+	ParserRepoURL = function()
+		Keyboard.show("Parser Repo / Manifest URL", settings.ParserRepoURL, 256, TYPE_LATIN, MODE_TEXT, OPT_NO_AUTOCAP)
+		while Keyboard.getState() == RUNNING do
+			Graphics.initBlend()
+			Screen.clear()
+			Graphics.termBlend()
+			Screen.waitVblankStart()
+			Screen.flip()
+		end
+		if Keyboard.getState() == FINISHED then
+			local val = Keyboard.getInput()
+			if val and val:gsub("%s", "") ~= "" then
+				settings.ParserRepoURL = val:gsub("^%s+", ""):gsub("%s+$", "")
+			end
+		end
+		Keyboard.clear()
+	end,
+	ServerType = function()
+		settings.ServerType = table.next(settings.ServerType, { "None", "Suwayomi", "Komga", "Kavita", "OPDS" })
+		if SelfHosted and SelfHosted.register then
+			SelfHosted.register()
+		end
+	end,
+	ServerURL = function()
+		Keyboard.show("Self-Hosted Server URL", settings.ServerURL, 256, TYPE_LATIN, MODE_TEXT, OPT_NO_AUTOCAP)
+		while Keyboard.getState() == RUNNING do
+			Graphics.initBlend()
+			Screen.clear()
+			Graphics.termBlend()
+			Screen.waitVblankStart()
+			Screen.flip()
+		end
+		if Keyboard.getState() == FINISHED then
+			settings.ServerURL = (Keyboard.getInput() or ""):gsub("^%s+", ""):gsub("%s+$", ""):gsub("/+$", "")
+			if SelfHosted and SelfHosted.register then
+				SelfHosted.register()
+			end
+		end
+		Keyboard.clear()
+	end,
+	ServerAuth = function()
+		Keyboard.show("Server Auth (user:pass or API key)", settings.ServerAuth, 256, TYPE_LATIN, MODE_TEXT, OPT_NO_AUTOCAP)
+		while Keyboard.getState() == RUNNING do
+			Graphics.initBlend()
+			Screen.clear()
+			Graphics.termBlend()
+			Screen.waitVblankStart()
+			Screen.flip()
+		end
+		if Keyboard.getState() == FINISHED then
+			settings.ServerAuth = (Keyboard.getInput() or ""):gsub("^%s+", ""):gsub("%s+$", "")
+			if SelfHosted and SelfHosted.register then
+				SelfHosted.register()
+			end
+		end
+		Keyboard.clear()
 	end
 }

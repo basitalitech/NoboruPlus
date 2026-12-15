@@ -336,9 +336,44 @@ function ParserManager.remove(Table)
 	end
 end
 
+---Safely resolves a parser page link inside a coroutine and downloads it to `destPath`
+function ParserManager.resolvePageAndDownload(parserID, link, destPath, onComplete)
+	local parser = GetParserByID(parserID)
+	if not parser then
+		return
+	end
+	local key = {}
+	local T = {
+		Type = "ResolveAndDownload",
+		F = function()
+			local pageTbl = {}
+			local ok, err = pcall(parser.loadChapterPage, parser, link, pageTbl)
+			if not ok then
+				Console.error("resolvePageAndDownload error: " .. tostring(err))
+				return
+			end
+			coroutine.yield(true)
+			if pageTbl.Link then
+				Threads.insertTask(
+					pageTbl,
+					{
+						Type = "FileDownload",
+						Link = pageTbl.Link,
+						Path = destPath,
+						OnComplete = onComplete
+					}
+				)
+			end
+		end,
+		Table = key
+	}
+	table.insert(order, 1, T)
+	uniques[key] = T
+end
+
 ---@param Table table
 ---@param Insert boolean
----Updates list of parsers from NOBORU-parsers GitHub page
+---Non-destructively updates parsers from Settings.ParserRepoURL (supports manifest.json or GitHub Contents API)
 function ParserManager.updateParserList(Table, Insert)
 	if uniques["UpdateParsers"] then
 		return
@@ -346,13 +381,18 @@ function ParserManager.updateParserList(Table, Insert)
 	local T = {
 		Type = "UpdateParsers",
 		F = function()
-			ClearParsers()
+			if not Threads.netActionUnSafe(Network.isWifiEnabled) then
+				Notifications.push(Language[Settings.Language].SETTINGS.NoConnection)
+				return
+			end
+			local repoUrl = Settings.ParserRepoURL or "https://api.github.com/repos/basitalitech/NoboruPlus-parsers/contents/parsers"
 			local file = {}
 			Threads.insertTask(
 				file,
 				{
 					Type = "StringRequest",
-					Link = "https://github.com/Creckeryop/NOBORU-parsers/tree/master/parsers",
+					Link = repoUrl,
+					Header1 = "Accept: application/vnd.github+json",
 					Table = file,
 					Index = "string"
 				}
@@ -360,28 +400,67 @@ function ParserManager.updateParserList(Table, Insert)
 			while Threads.check(file) do
 				coroutine.yield(false)
 			end
-			for name, path in file.string:gmatch('{"name":"([^"]-%.lua)","path":"(parsers/[^"]-)","contentType":"file"}') do
-				local link2row = "https://raw.githubusercontent.com/Creckeryop/NOBORU-parsers/master/" .. path
-				local path2row = "ux0:data/noboru/parsers/" .. name
-				Threads.addTask(
-					link2row,
-					{
-						Type = "FileDownload",
-						Link = link2row,
-						Path = "parsers/" .. name
-					}
-				)
-				while Threads.check(link2row) do
-					coroutine.yield(false)
-				end
-				if doesFileExist(path2row) then
-					local suc, err = pcall(dofile, path2row)
-					if not suc then
-						Console.error("Cant load " .. path2row .. ":" .. err)
+			local raw = file.string
+			if not raw or raw == "" then
+				Notifications.push("Parser update failed: no response (existing parsers kept)", 2500)
+				return
+			end
+			local parsed, jsonErr = JSON.decode(raw)
+			local entries = {}
+			if type(parsed) == "table" then
+				local list = type(parsed.parsers) == "table" and parsed.parsers or parsed
+				for i = 1, #list do
+					local item = list[i]
+					if type(item) == "table" and type(item.name) == "string" and item.name:lower():find("%.lua$") then
+						local dlUrl = item.download_url or item.url
+						if type(dlUrl) == "string" and dlUrl:find("^https?://") then
+							entries[#entries + 1] = { name = item.name, url = dlUrl }
+						end
 					end
 				end
+			else
+				Console.error("Parser repo JSON error: " .. tostring(jsonErr))
 			end
-			Notifications.push(Language[Settings.Language].NOTIFICATIONS.REFRESH_COMPLETED)
+			if #entries == 0 then
+				Notifications.push("No valid parsers found at repo URL (existing parsers kept)", 2500)
+				return
+			end
+			local updatedCount = 0
+			local failedCount = 0
+			for i = 1, #entries do
+				local entry = entries[i]
+				local tmpRel = "parsers/" .. entry.name .. ".tmp"
+				local tmpAbs = DATA_ROOT .. tmpRel
+				local finalAbs = DATA_ROOT .. "parsers/" .. entry.name
+				Threads.addTask(
+					entry.url,
+					{
+						Type = "FileDownload",
+						Link = entry.url,
+						Path = tmpRel
+					}
+				)
+				while Threads.check(entry.url) do
+					coroutine.yield(false)
+				end
+				if doesFileExist(tmpAbs) then
+					local suc, err = pcall(dofile, tmpAbs)
+					if suc then
+						if doesFileExist(finalAbs) then
+							System.deleteFile(finalAbs)
+						end
+						System.rename(tmpAbs, finalAbs)
+						updatedCount = updatedCount + 1
+					else
+						System.deleteFile(tmpAbs)
+						failedCount = failedCount + 1
+						Console.error("Skipped broken parser " .. entry.name .. ": " .. tostring(err))
+					end
+				else
+					failedCount = failedCount + 1
+				end
+			end
+			Notifications.push(string.format("Parsers updated: %d ok, %d failed", updatedCount, failedCount), 2000)
 		end,
 		Table = "UpdateParsers"
 	}

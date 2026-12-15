@@ -1,6 +1,10 @@
 Threads = {}
 
-local IMAGE_CACHE_PATH = "ux0:data/noboru/temp/cache.image"
+local taskTempSeq = 0
+local function nextTempImagePath()
+	taskTempSeq = (taskTempSeq % 64) + 1
+	return DATA_ROOT .. "temp/task_" .. taskTempSeq .. ".image"
+end
 
 local orderList = {}
 local currentTask = nil
@@ -29,12 +33,8 @@ end
 
 local is_net_inited = false
 
----Updates threads tasks
+---Updates threads tasks (keeps Network.init persistent for TCP/TLS reuse)
 function Threads.update()
-	if is_net_inited and not currentTask and #orderList == 0 then
-		Network.term()
-		is_net_inited = false
-	end
 	if not is_net_inited and (#orderList ~= 0 or currentTask) then
 		Network.init()
 		is_net_inited = true
@@ -57,9 +57,10 @@ function Threads.update()
 		end
 		currentTask = table.remove(orderList, 1)
 		currentTask.Final = true
+		local ua = currentTask.UserAgent or USERAGENT
 		if currentTask.Type == "StringRequest" then
 			if currentTask.Link then
-				Network.requestStringAsync(currentTask.Link, USERAGENT, currentTask.HttpMethod, currentTask.PostData, currentTask.ContentType, currentTask.Cookie, currentTask.Header1, currentTask.Header2, currentTask.Header3, currentTask.Header4, currentTask.Proxy, currentTask.ProxyAuth)
+				Network.requestStringAsync(currentTask.Link, ua, currentTask.HttpMethod, currentTask.PostData, currentTask.ContentType, currentTask.Cookie, currentTask.Header1, currentTask.Header2, currentTask.Header3, currentTask.Header4, currentTask.Proxy, currentTask.ProxyAuth)
 			else
 				Console.error("No Link given or internet connection problem")
 				uniques[currentTask.UniqueKey] = nil
@@ -71,7 +72,7 @@ function Threads.update()
 			end
 			if currentTask.Link then
 				if currentTask.Path then
-					Network.downloadFileAsync(currentTask.Link, currentTask.Path, USERAGENT, currentTask.HttpMethod, currentTask.PostData, currentTask.ContentType, currentTask.Cookie, currentTask.Header1, currentTask.Header2, currentTask.Header3, currentTask.Header4, currentTask.Proxy, currentTask.ProxyAuth)
+					Network.downloadFileAsync(currentTask.Link, currentTask.Path, ua, currentTask.HttpMethod, currentTask.PostData, currentTask.ContentType, currentTask.Cookie, currentTask.Header1, currentTask.Header2, currentTask.Header3, currentTask.Header4, currentTask.Proxy, currentTask.ProxyAuth)
 					if currentTask.Type == "ImageDownload" then
 						currentTask.Type = "Image"
 						currentTask.Final = false
@@ -105,6 +106,9 @@ function Threads.update()
 			if currentTask.Extract then
 				if currentTask.DestPath then
 					if currentTask.Path then
+						if doesFileExist(currentTask.DestPath) then
+							deleteFile(currentTask.DestPath)
+						end
 						System.extractFromZipAsync(currentTask.Path, currentTask.Extract, currentTask.DestPath)
 					else
 						Console.error("No Path given")
@@ -142,86 +146,78 @@ function Threads.update()
 			elseif currentTask.Type == "Image" then
 				if doesFileExist(currentTask.Path) then
 					local Width, Height = System.getPictureResolution(currentTask.Path)
-					if not Width or Width < 0 then
+					if not Width or Width <= 0 or not Height or Height <= 0 then
 						currentTask.Type = currentTask.Link and "ImageDownload" or currentTask.Type
 						if currentTask.Type == "ImageDownload" then
 							error("Redownloading file")
 						elseif currentTask.Type == "Image" then
 							Console.error("File you loading isn't picture")
+							if type(currentTask.Table) == "table" then
+								currentTask.Table.LoadError = "Unsupported image format"
+							end
 							uniques[currentTask.UniqueKey] = nil
 							currentTask = nil
 							return
 						end
 					end
 					Console.write(Width .. "x" .. Height .. " Image got")
-					if img2bytes(Width, Height, 1) > Graphics.getFreeMemory() and Height <= 4096 and Height / Width <= 2 then
-						Console.error("No enough memory to load image")
-						uniques[currentTask.UniqueKey] = nil
-						currentTask = nil
+					local freeVram = Graphics.getFreeMemory()
+					if Height > 4096 and Height / Width > 2 and not currentTask.MaxHeight and Width <= 4096 and img2bytes(Width, Height, 1) <= freeVram then
+						currentTask.Image = {
+							Width = Width,
+							Height = Height,
+							RealWidth = Width,
+							RealHeight = Height,
+							Parts = math.ceil(Height / 4096)
+						}
+						currentTask.Type = "ImageLoadTable"
 					else
-						if Height > 4096 and Height / Width > 2 and not currentTask.MaxHeight then
-							if img2bytes(Width, Height, 1) > Graphics.getFreeMemory() then
-								if img2bytes(Width, Height, 2) > Graphics.getFreeMemory() then
-									Console.error("No enough memory to load image")
-									uniques[currentTask.UniqueKey] = nil
-									currentTask = nil
-								else
-									currentTask.Image = {
-										Width = Width / 2,
-										Height = Height / 2,
-										RealWidth = Width,
-										RealHeight = Height,
-										Parts = math.ceil(Height / 8192)
-									}
-								end
-							else
-								currentTask.Image = {
-									Width = Width,
-									Height = Height,
-									RealWidth = Width,
-									RealHeight = Height,
-									Parts = math.ceil(Height / 4096)
-								}
-							end
-							Console.write(currentTask.Image.Parts)
-							currentTask.Type = "ImageLoadTable"
-						else
-							local scale = 1
-							if currentTask.MaxWidth and currentTask.MaxHeight then
-								if Width > Height then
-									scale = Width / currentTask.MaxWidth
-								else
-									scale = Height / currentTask.MaxHeight
-								end
-							elseif currentTask.MaxWidth then
+						local scale = 1
+						if currentTask.MaxWidth and currentTask.MaxHeight then
+							if Width > Height then
 								scale = Width / currentTask.MaxWidth
-							elseif currentTask.MaxHeight then
+							else
 								scale = Height / currentTask.MaxHeight
 							end
-							if scale <= 1 then
-								scale = 1
-							elseif scale <= 2 then
-								scale = 2
-							elseif scale <= 4 then
-								scale = 4
-							elseif scale <= 8 then
-								scale = 8
-							elseif scale <= 16 then
-								scale = 16
-							elseif scale <= 32 then
-								scale = 32
-							else
-								scale = 64
+						elseif currentTask.MaxWidth then
+							scale = Width / currentTask.MaxWidth
+						elseif currentTask.MaxHeight then
+							scale = Height / currentTask.MaxHeight
+						end
+						-- Ensure texture fits Vita's 4096x4096 GPU limit
+						if Width > 4096 then
+							scale = math.max(scale, Width / 4096)
+						end
+						if Height > 4096 then
+							scale = math.max(scale, Height / 4096)
+						end
+						-- Round up to power of 2
+						local pow2 = 1
+						while pow2 < scale and pow2 < 64 do
+							pow2 = pow2 * 2
+						end
+						-- Downscale further if needed to fit available VRAM
+						while pow2 < 64 and img2bytes(Width, Height, pow2) > freeVram do
+							pow2 = pow2 * 2
+						end
+						scale = pow2
+						if img2bytes(Width, Height, scale) > freeVram then
+							Console.error("No enough memory to load image")
+							if type(currentTask.Table) == "table" then
+								currentTask.Table.LoadError = "Not enough GPU memory"
 							end
-							if scale == 1 and currentTask.Animated and getImageFormat(currentTask.Path) == "gif" then
-								Graphics.loadGifAsync(currentTask.Path, scale)
-								currentTask.Type = "ImageLoad"
-								currentTask.Animated = true
-							else
-								Graphics.loadImageAsync(currentTask.Path, scale)
-								currentTask.Type = "ImageLoad"
-								currentTask.Animated = false
-							end
+							uniques[currentTask.UniqueKey] = nil
+							currentTask = nil
+							return
+						end
+						if scale == 1 and currentTask.Animated and getImageFormat(currentTask.Path) == "gif" then
+							Graphics.loadGifAsync(currentTask.Path, scale)
+							currentTask.Type = "ImageLoad"
+							currentTask.Animated = true
+						else
+							Graphics.loadImageAsync(currentTask.Path, scale)
+							currentTask.Type = "ImageLoad"
+							currentTask.Animated = false
 						end
 					end
 				else
@@ -230,6 +226,9 @@ function Threads.update()
 						error("(Image)File not found")
 					elseif currentTask.Type == "Image" then
 						Console.error("(Image)File not found")
+						if type(currentTask.Table) == "table" then
+							currentTask.Table.LoadError = "Extracted image not found"
+						end
 						uniques[currentTask.UniqueKey] = nil
 						currentTask = nil
 						return
@@ -255,11 +254,19 @@ function Threads.update()
 							end
 						end
 					else
-						currentTask.Table[currentTask.Index] = Image:new(getAsyncResult(), FILTER_LINEAR)
+						local imgObj = Image:new(getAsyncResult(), FILTER_LINEAR)
+						if imgObj then
+							currentTask.Table[currentTask.Index] = imgObj
+						elseif type(currentTask.Table) == "table" then
+							currentTask.Table.LoadError = "Image decode failed"
+						end
 					end
 					currentTask.Final = true
 				else
 					Console.error("(ImageLoad)File not found")
+					if type(currentTask.Table) == "table" then
+						currentTask.Table.LoadError = "Image file missing"
+					end
 				end
 			elseif currentTask.Type == "ImageLoadTable" then
 				if not currentTask.Image.i then
@@ -269,7 +276,7 @@ function Threads.update()
 					currentTask.Table[currentTask.Index].SliceHeight = math.floor(currentTask.Image.Height / currentTask.Image.Parts)
 					currentTask.Table[currentTask.Index].Height = currentTask.Image.Height
 					currentTask.Table[currentTask.Index].Width = currentTask.Image.Width
-					currentTask.Image.free = function(self)
+					currentTask.Table[currentTask.Index].free = function(self)
 						for i = 1, #self do
 							if self[i] and self[i].free then
 								self[i]:free()
@@ -368,6 +375,8 @@ function Threads.clear()
 	if currentTask ~= nil then
 		currentTask.Table = TRASH
 		currentTask.Index = "Garbadge"
+		currentTask.OnComplete = nil
+		currentTask.OnFinalComplete = nil
 		Network.stopCurrentDownload()
 	end
 end
@@ -433,7 +442,8 @@ local function taskete(uniqueKey, t, foo)
 		OnComplete = t.OnComplete,
 		OnFinalComplete = t.OnFinalComplete,
 		Extract = t.Extract,
-		Path = t.Path and (t.Path:find("^...?0:") and t.Path or ("ux0:data/noboru/" .. t.Path)) or IMAGE_CACHE_PATH,
+		Path = t.Path and (t.Path:find("^...?0:") and t.Path or (DATA_ROOT .. t.Path)) or nextTempImagePath(),
+		UserAgent = t.UserAgent,
 		Retry = 3,
 		HttpMethod = t.HttpMethod or GET_METHOD,
 		PostData = t.PostData or "",
@@ -505,7 +515,11 @@ function Threads.getProgress(uniqueKey)
 	if task then
 		if currentTask == task then
 			if task.Type == "ImageDownload" or task.Type == "StringRequest" or task.Type == "FileDownload" or (task.Type == "Image" and task.Link) then
-				return math.max(math.min(1, Network.getDownloadedBytes() / Network.getTotalBytes()), 0)
+				local total = Network.getTotalBytes() or 0
+				if total <= 0 then
+					return 0
+				end
+				return math.max(math.min(1, (Network.getDownloadedBytes() or 0) / total), 0)
 			else
 				return 1
 			end
@@ -517,14 +531,18 @@ function Threads.getProgress(uniqueKey)
 end
 
 ---@param uniqueKey string
----Removes task by `UniqueKey`
+---Removes task by `UniqueKey` and clears callbacks so cancelled tasks never fire stale hooks
 function Threads.remove(uniqueKey)
 	if uniques[uniqueKey] then
 		if currentTask == uniques[uniqueKey] then
 			currentTask.Table, currentTask.Index = TRASH, "Garbadge"
+			currentTask.OnComplete = nil
+			currentTask.OnFinalComplete = nil
 			Network.stopCurrentDownload()
 		else
 			uniques[uniqueKey].Type = "Skip"
+			uniques[uniqueKey].OnComplete = nil
+			uniques[uniqueKey].OnFinalComplete = nil
 		end
 		uniques[uniqueKey] = nil
 	end

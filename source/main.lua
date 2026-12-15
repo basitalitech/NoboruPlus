@@ -12,7 +12,9 @@ local doesDirExist = System.doesDirExist
 local listDirectory = System.listDirectory
 local createDirectory = System.createDirectory
 loadlib("utils")
+loadlib("json")
 loadlib("globals")
+loadlib("storage")
 loadlib("browser")
 loadlib("customsettings")
 loadlib("customcovers")
@@ -29,6 +31,7 @@ loadlib("parserhandler")
 loadlib("settings")
 loadlib("database")
 loadlib("parser")
+loadlib("selfhosted")
 loadlib("catalogs")
 loadlib("extra")
 loadlib("details")
@@ -57,12 +60,23 @@ System = {
 	extractFromZipAsync = System.extractFromZipAsync
 }
 
-if doesDirExist("ux0:data/noboru/parsers") then
-	local path = "ux0:data/noboru/parsers/"
+local deleteFile = System.deleteFile
+if doesDirExist("ux0:data/noboruplus/temp") then
+	local tmpFiles = listDirectory("ux0:data/noboruplus/temp") or {}
+	for i = 1, #tmpFiles do
+		local tf = tmpFiles[i]
+		if not tf.directory and tf.name:find("^task_") then
+			deleteFile("ux0:data/noboruplus/temp/" .. tf.name)
+		end
+	end
+end
+
+if doesDirExist("ux0:data/noboruplus/parsers") then
+	local path = "ux0:data/noboruplus/parsers/"
 	local files = listDirectory(path) or {}
 	for i = 1, #files do
 		local file = files[i]
-		if not file.directory then
+		if not file.directory and file.name:lower():find("%.lua$") then
 			local suc, err =
 				pcall(
 				function()
@@ -70,12 +84,12 @@ if doesDirExist("ux0:data/noboru/parsers") then
 				end
 			)
 			if not suc then
-				Console.error("Can't load " .. path .. ":" .. err)
+				Console.error("Can't load " .. path .. file.name .. ":" .. err)
 			end
 		end
 	end
 else
-	createDirectory("ux0:data/noboru/parsers")
+	createDirectory("ux0:data/noboruplus/parsers")
 end
 
 local fonts = {
@@ -91,6 +105,9 @@ local function preloadData()
 	local suc, err = pcall(Settings.load, Settings)
 	if not suc then
 		Console.error(err)
+	end
+	if SelfHosted and SelfHosted.register then
+		pcall(SelfHosted.register)
 	end
 	if not Settings.SkipFontLoad then
 		local loadFontString = '1234567890AaBbCcDdEeFf\nGgHhIiJjKkLlMmNnOoPpQqRr\nSsTtUuVvWwXxYyZzАаБб\nВвГгДдЕеЁёЖжЗзИиЙйКкЛлМм\nНнОоПпРрСсТтУуФфХхЦцЧчШшЩщ\nЫыЪъЬьЭэЮюЯя!@#$%^&*()\n_+-=[]"\\/.,{}:;\'|? №~<>`\r—'
@@ -134,10 +151,6 @@ local function preloadData()
 	Panel.show()
 	coroutine.yield("Checking for update")
 	suc, err = pcall(SettingsFunctions.CheckUpdate)
-	if not suc then
-		Console.error(err)
-	end
-	suc, err = pcall(SettingsFunctions.CheckDonators)
 	if not suc then
 		Console.error(err)
 	end

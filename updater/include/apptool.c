@@ -28,6 +28,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "autovpk/file.h"
+#include "autovpk/headgen.h"
 #include "font/debugScreen.h"
 #define printf psvDebugScreenPrintf
 
@@ -37,25 +38,25 @@ static int loadScePaf()
 
   int result = -1;
 
-  uint32_t buf[4];
-  buf[0] = sizeof(buf);
-  buf[1] = (uint32_t)&result;
-  buf[2] = -1;
-  buf[3] = -1;
+  SceSysmoduleOpt opt;
+  memset(&opt, 0, sizeof(opt));
+  opt.flags = 0;
+  opt.result = &result;
 
-  return sceSysmoduleLoadModuleInternalWithArg(SCE_SYSMODULE_INTERNAL_PAF, sizeof(argp), argp, buf);
+  return sceSysmoduleLoadModuleInternalWithArg(SCE_SYSMODULE_INTERNAL_PAF, sizeof(argp), argp, &opt);
 }
 
 static int unloadScePaf()
 {
-  uint32_t buf = 0;
-  return sceSysmoduleUnloadModuleInternalWithArg(SCE_SYSMODULE_INTERNAL_PAF, 0, NULL, &buf);
+  SceSysmoduleOpt opt;
+  memset(&opt, 0, sizeof(opt));
+  return sceSysmoduleUnloadModuleInternalWithArg(SCE_SYSMODULE_INTERNAL_PAF, 0, NULL, &opt);
 }
 
 int installPackage(const char *file)
 {
   psvDebugScreenInit();
-	printf("If the new version of the application did not start after closing the updater, start it yourself\nInstalling NOBORU please wait...\n");
+	printf("If the new version of the application did not start after closing the updater, start it yourself\nInstalling NoboruPlus please wait...\n");
   const char *copyFolderRoot = "ux0:data/lppvai/";
   printf("Launching modules\n");
   loadScePaf();
@@ -81,15 +82,22 @@ int installPackage(const char *file)
   }
   printf("Generating head.bin file\n");
   generateHeadBin(tmpFolder);
-  scePromoterUtilityPromotePkgWithRif(tmpFolder, 1);
+  int promoteResult = scePromoterUtilityPromotePkgWithRif(tmpFolder, 1);
   // End promoter stuff
   scePromoterUtilityExit();
-  printf("\e[32mSuccessfully installed\e[39m\n");
+  if (promoteResult < 0)
+  {
+    printf("\e[31mFailed to promote package (0x%08X)\e[39m\n", promoteResult);
+  }
+  else
+  {
+    printf("\e[32mSuccessfully installed\e[39m\n");
+  }
   sceSysmoduleUnloadModuleInternal(SCE_SYSMODULE_INTERNAL_PROMOTER_UTIL);
   unloadScePaf();
   printf("Deleting temporary folder\n");
   sceIoRmdir(copyFolderRoot);
-  return 0;
+  return promoteResult < 0 ? promoteResult : 0;
 }
 
 int uninstallPackage(const char *titleid)

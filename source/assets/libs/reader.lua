@@ -61,11 +61,16 @@ local rightArrowIcon = Image:new(Graphics.loadImage("app0:assets/icons/right.png
 
 local readDirection = Settings.ReaderDirection
 
+local function isVerticalOrientation(ori)
+	return ori == "Vertical" or ori == "Vertical270"
+end
+
+local function getVerticalAngle(ori)
+	return ori == "Vertical270" and (-math.pi / 2) or (math.pi / 2)
+end
+
 local function gesture_touch_input(touch, oldtouch, page)
 	if Settings.DoubleTapReader then
-		if gestureZoom then
-			touchMode = TOUCH_IDLE
-		end
 		if not page or not page.Zoom then
 			return
 		end
@@ -76,22 +81,22 @@ local function gesture_touch_input(touch, oldtouch, page)
 				local len = math.sqrt((lastClickPoint.x - oldtouch.x) * (lastClickPoint.x - oldtouch.x) + (lastClickPoint.y - oldtouch.y) * (lastClickPoint.y - oldtouch.y))
 				if len < 80 then
 					toggleContextMenu = false
-					if page.Zoom >= maxZoom - (maxZoom - page.min_Zoom) / 2 then
+					local effMax = math.max(maxZoom, (page.min_Zoom or 1) * 2.5)
+					local midZoom = page.min_Zoom + (effMax - page.min_Zoom) * 0.5
+					if page.Zoom >= midZoom - 0.05 then
 						gestureZoom = {
-							Zoom = page.start_Zoom,
+							Zoom = page.start_Zoom or page.min_Zoom,
 							x = 480,
 							y = 272
 						}
 					else
 						gestureZoom = {
-							Zoom = math.min(maxZoom, maxZoom - (maxZoom - page.min_Zoom) / 2),
+							Zoom = math.max(page.min_Zoom, midZoom),
 							x = oldtouch.x,
 							y = oldtouch.y
 						}
 					end
 					touchMode = TOUCH_LOCK
-					Console.write(gestureZoom.Zoom)
-					Console.write(allPages[allPages.Page].Zoom)
 					update_last = false
 					lastClickPoint = {x = -100, y = -100}
 				end
@@ -106,23 +111,29 @@ end
 
 local function gesture_touch_update()
 	if Settings.DoubleTapReader then
-		if gestureZoom and allPages[allPages.Page] and currentState == STATE_READING then
+		local curPage = allPages[allPages.Page]
+		if gestureZoom and curPage and curPage.Zoom and currentState == STATE_READING then
 			local stop = false
-			local old_Zoom = allPages[allPages.Page].Zoom
-			if math.abs((allPages[allPages.Page].Zoom - gestureZoom.Zoom) / 4) < 0.01 then
-				allPages[allPages.Page].Zoom = gestureZoom.Zoom
+			local old_Zoom = curPage.Zoom
+			if math.abs((curPage.Zoom - gestureZoom.Zoom) / 4) < 0.01 then
+				curPage.Zoom = gestureZoom.Zoom
 				stop = true
 			else
-				allPages[allPages.Page].Zoom = (allPages[allPages.Page].Zoom + (gestureZoom.Zoom - allPages[allPages.Page].Zoom) / 4)
+				curPage.Zoom = (curPage.Zoom + (gestureZoom.Zoom - curPage.Zoom) / 4)
 			end
-			allPages[allPages.Page].y = 272 + ((allPages[allPages.Page].y - 272) / old_Zoom) * allPages[allPages.Page].Zoom
-			allPages[allPages.Page].x = 480 + ((allPages[allPages.Page].x - 480) / old_Zoom) * allPages[allPages.Page].Zoom
-			local n = allPages[allPages.Page].Zoom / old_Zoom
-			allPages[allPages.Page].y = allPages[allPages.Page].y - (gestureZoom.y - 272) * (n - 1)
-			allPages[allPages.Page].x = allPages[allPages.Page].x - (gestureZoom.x - 480) * (n - 1)
+			curPage.y = 272 + ((curPage.y - 272) / old_Zoom) * curPage.Zoom
+			curPage.x = 480 + ((curPage.x - 480) / old_Zoom) * curPage.Zoom
+			local n = curPage.Zoom / old_Zoom
+			curPage.y = curPage.y - (gestureZoom.y - 272) * (n - 1)
+			curPage.x = curPage.x - (gestureZoom.x - 480) * (n - 1)
 			if stop then
 				gestureZoom = false
+				if touchMode == TOUCH_LOCK then
+					touchMode = TOUCH_IDLE
+				end
 			end
+		elseif gestureZoom then
+			gestureZoom = false
 		end
 		if Timer.getTime(doubleClickTimer) > 300 then
 			lastClickPoint = {x = -100, y = -100}
@@ -143,69 +154,85 @@ local function updateMeasurements()
 end
 
 local function scale(dZoom, Page)
-	if math.abs(1 - dZoom) < 0.005 or not Page.Zoom then
+	if not dZoom or dZoom ~= dZoom or dZoom <= 0 or dZoom == math.huge or math.abs(1 - dZoom) < 0.005 or not Page or not Page.Zoom then
 		return
 	end
 	local oldZoom = Page.Zoom
+	local effMax = math.max(maxZoom, (Page.min_Zoom or 1) * 3)
 	Page.Zoom = Page.Zoom * dZoom
 	if Page.Zoom < Page.min_Zoom then
 		Page.Zoom = Page.min_Zoom
-	elseif Page.Zoom > maxZoom then
-		Page.Zoom = maxZoom
+	elseif Page.Zoom > effMax then
+		Page.Zoom = effMax
 	end
 	Page.y = 272 + ((Page.y - 272) / oldZoom) * Page.Zoom
 	Page.x = 480 + ((Page.x - 480) / oldZoom) * Page.Zoom
 end
 
 local function deletePageImage(page)
-	if allPages[page].Image then
-		if type(allPages[page].Image.e or allPages[page].Image) == "table" then
-			Threads.remove(allPages[page])
-			ParserManager.remove(allPages[page])
-			if allPages[page].Image.Parts then
-				for i = 1, allPages[page].Image.Parts do
-					if allPages[page].Image[i] and allPages[page].Image[i].free then
-						allPages[page].Image[i]:free()
+	local p = allPages[page]
+	if not p then
+		return
+	end
+	if p.Image then
+		if type(p.Image.e or p.Image) == "table" then
+			Threads.remove(p)
+			ParserManager.remove(p)
+			if p.Image.Parts then
+				for i = 1, p.Image.Parts do
+					if p.Image[i] and p.Image[i].free then
+						p.Image[i]:free()
 					end
 				end
 			else
-				for i = 1, #allPages[page].Image do
-					if allPages[page].Image[i] and allPages[page].Image[i].Image and allPages[page].Image[i].Image.free then
-						allPages[page].Image[i].Image:free()
+				for i = 1, #p.Image do
+					if p.Image[i] and p.Image[i].Image and p.Image[i].Image.free then
+						p.Image[i].Image:free()
 					end
 				end
 			end
 		else
-			if allPages[page].Image and allPages[page].Image.free then
-				allPages[page].Image:free()
+			if p.Image and p.Image.free then
+				p.Image:free()
 			end
 		end
-		allPages[page].Image = nil
-		Console.write("Removed " .. tostring(page))
+		p.Image = nil
 	else
-		ParserManager.remove(allPages[page])
-		Threads.remove(allPages[page])
+		ParserManager.remove(p)
+		Threads.remove(p)
 	end
+	p._loadAttempted = nil
 end
 
-local function loadPageImage(page)
+local zipTempSeq = 0
+
+local function loadPageImage(page, isPreload)
 	local PageTable = allPages[page]
+	if not PageTable then
+		return
+	end
 	if not PageTable.Image and not (PageTable.Link == "LoadPrev" or PageTable.Link == "LoadNext") then
+		PageTable._loadAttempted = true
+		PageTable.LoadError = nil
+		local addFn = isPreload and Threads.addTask or Threads.insertTask
 		if PageTable.Extract then
-			Threads.insertTask(
+			zipTempSeq = (zipTempSeq % 32) + 1
+			local relTemp = "temp/task_zip_" .. zipTempSeq .. ".image"
+			local absTemp = DATA_ROOT .. relTemp
+			addFn(
 				PageTable,
 				{
 					Type = "UnZipFile",
 					Path = PageTable.Path,
 					Extract = PageTable.Extract,
-					DestPath = "ux0:data/noboru/temp/cache.image",
+					DestPath = absTemp,
 					OnComplete = function()
 						Threads.insertTask(
 							PageTable,
 							{
 								Type = "Image",
 								Table = PageTable,
-								Path = "temp/cache.image",
+								Path = relTemp,
 								Index = "Image",
 								Animated = Settings.AnimatedGif
 							}
@@ -214,7 +241,7 @@ local function loadPageImage(page)
 				}
 			)
 		elseif PageTable.Path then
-			Threads.insertTask(
+			addFn(
 				PageTable,
 				{
 					Type = "Image",
@@ -225,7 +252,7 @@ local function loadPageImage(page)
 				}
 			)
 		elseif PageTable.Link then
-			Threads.insertTask(
+			addFn(
 				PageTable,
 				{
 					Type = "ImageDownload",
@@ -236,46 +263,67 @@ local function loadPageImage(page)
 				}
 			)
 		else
-			ParserManager.loadPageImage(Chapters[currentChapterNumber].Manga.ParserID, PageTable[1], PageTable, true)
+			ParserManager.loadPageImage(Chapters[currentChapterNumber].Manga.ParserID, PageTable[1], PageTable, not isPreload)
 		end
 	end
 end
+
+local function resetPageEntry(i)
+	local entry = allPages[i]
+	if not entry then
+		return
+	end
+	local OldOne = entry[1]
+	local OldLink = entry.Link
+	local OldPath = entry.Path
+	local OldExtr = entry.Extract
+	for k, _ in pairs(entry) do
+		entry[k] = nil
+	end
+	entry[1] = OldOne
+	entry.Link = OldLink
+	entry.Path = OldPath
+	entry.Extract = OldExtr
+	entry.x = 0
+	entry.y = 0
+end
+
 ---@param page integer
 local function changePage(page)
-	if page < 0 and currentChapterNumber > 1 or page > #allPages then
+	if not allPages[page] then
 		return false
 	end
 	allPages.PrevPage = allPages.Page
 	allPages.Page = page
+	gestureZoom = false
 	if allPages[allPages.Page].Link == "LoadNext" or allPages[allPages.Page].Link == "LoadPrev" then
 		return true
 	end
-	local o = {0}
-	for k = 1, #o do
-		local p = page + o[k]
-		if allPages[p] then
-			loadPageImage(p)
-		end
-	end
-	for i = page - 2, page + 2, 4 do
-		if i > 0 and i <= #allPages then
-			deletePageImage(i)
-			local OldOne = allPages[i][1]
-			local OldLink = allPages[i].Link
-			local OldPath = allPages[i].Path
-			local OldExtr = allPages[i].Extract
-			for k, _ in pairs(allPages[i]) do
-				allPages[i][k] = nil
+	loadPageImage(page, false)
+	-- Keep sliding ring buffer [page - 1, page, page + 1, page + 2] within VRAM; evict outside
+	for i = 1, #allPages do
+		if math.abs(i - page) > 2 then
+			if allPages[i] and (allPages[i].Image or allPages[i]._loadAttempted) then
+				deletePageImage(i)
+				resetPageEntry(i)
 			end
-			allPages[i][1] = OldOne
-			allPages[i].Link = OldLink
-			allPages[i].Path = OldPath
-			allPages[i].Extract = OldExtr
-			allPages[i].x = 0
-			allPages[i].y = 0
 		end
 	end
 	return true
+end
+
+local function jumpToPage(targetPage)
+	if not allPages.Count or allPages.Count < 1 then
+		return
+	end
+	targetPage = math.max(1, math.min(targetPage, allPages.Count))
+	if targetPage == allPages.Page then
+		return
+	end
+	currentPageOffset.x = 0
+	currentPageOffset.y = 0
+	velX, velY = 0, 0
+	changePage(targetPage)
 end
 
 local function changeOrientation()
@@ -416,36 +464,38 @@ local function exit()
 end
 
 function Reader.input(oldPad, pad, oldTouch, touch, oldTouch2, touch2)
-	if Controls.check(pad, SCE_CTRL_CIRCLE) or ContextMenu and touch.x and touch.x < 88 and touch.y < 80 * MenuFade and not oldTouch.x then
-		if allPages.Page > 0 then
+	if (Controls.check(pad, SCE_CTRL_CIRCLE) and not Controls.check(oldPad, SCE_CTRL_CIRCLE)) or (ContextMenu and touch.x and touch.x < 88 and touch.y < 80 * MenuFade and not oldTouch.x) then
+		if allPages.Page and allPages.Count and allPages.Count > 0 then
+			local clampedPage = math.max(1, math.min(allPages.Page, allPages.Count))
 			local bookmark
 			if readDirection == "LEFT" then
-				bookmark = allPages.Count - allPages.Page + 1
+				bookmark = allPages.Count - clampedPage + 1
 			else
-				bookmark = allPages.Page
+				bookmark = clampedPage
 			end
-			if bookmark == 1 then
-				bookmark = nil
-			elseif bookmark == allPages.Count then
+			if allPages.Count == 1 or bookmark >= allPages.Count then
 				bookmark = true
+			elseif bookmark <= 1 then
+				bookmark = nil
 			end
-			if Cache.isCached(Chapters[currentChapterNumber].Manga) then
+			if Chapters[currentChapterNumber] and Cache.isCached(Chapters[currentChapterNumber].Manga) then
 				Cache.setBookmark(Chapters[currentChapterNumber], bookmark)
 			end
 		end
 		exit()
+		return
 	end
 	if currentState == STATE_READING and allPages[allPages.Page] then
 		if ContextMenu then
 			if touch.x and touch.y < 80 * MenuFade and not oldTouch.x then
 				if touch.x > 960 - 88 then
-					if allPages[allPages.Page or -1] and (allPages[allPages.Page or -1].Link or allPages[allPages.Page or -1].Path) then
+					if allPages[allPages.Page or -1] then
 						Extra.setChapters(Chapters[currentChapterNumber].Manga, Chapters[currentChapterNumber], allPages[allPages.Page])
 					end
 				elseif touch.x > 960 - 88 - 88 then
 					if allPages[allPages.Page or -1] then
 						deletePageImage(allPages.Page)
-						loadPageImage(allPages.Page)
+						loadPageImage(allPages.Page, false)
 					end
 				end
 			end
@@ -508,13 +558,13 @@ function Reader.input(oldPad, pad, oldTouch, touch, oldTouch2, touch2)
 				y = y - 127
 				if math.abs(y) > SCE_RIGHT_STICK_DEADZONE then
 					y = (y - SCE_RIGHT_STICK_DEADZONE * math.sign(y)) / (128 - SCE_RIGHT_STICK_DEADZONE)
-					scale(1 - SCE_LEFT_STICK_SENSITIVITY * y * 0.05, page)
+					scale(1 - SCE_RIGHT_STICK_SENSITIVITY * y * 0.05, page)
 				end
-			elseif orientation == "Vertical" then
+			elseif isVerticalOrientation(orientation) then
 				x = x - 127
 				if math.abs(x) > SCE_RIGHT_STICK_DEADZONE then
 					x = (x - SCE_RIGHT_STICK_DEADZONE * math.sign(x)) / (128 - SCE_RIGHT_STICK_DEADZONE)
-					scale(1 + SCE_LEFT_STICK_SENSITIVITY * x * 0.05, page)
+					scale(1 + SCE_RIGHT_STICK_SENSITIVITY * x * 0.05, page)
 				end
 			end
 		end
@@ -530,16 +580,21 @@ function Reader.input(oldPad, pad, oldTouch, touch, oldTouch2, touch2)
 			end
 			if touch2.x and oldTouch2.x and page.Zoom then
 				touchMode = TOUCH_MULTI
+				velX, velY = 0, 0
 				local old_Zoom = page.Zoom
 				local center = {
 					x = (touch.x + touch2.x) / 2,
 					y = (touch.y + touch2.y) / 2
 				}
-				local n = (math.sqrt((touch.x - touch2.x) * (touch.x - touch2.x) + (touch.y - touch2.y) * (touch.y - touch2.y)) / math.sqrt((oldTouch.x - oldTouch2.x) * (oldTouch.x - oldTouch2.x) + (oldTouch.y - oldTouch2.y) * (oldTouch.y - oldTouch2.y)))
-				scale(n, page)
-				n = page.Zoom / old_Zoom
-				page.y = page.y - (center.y - 272) * (n - 1)
-				page.x = page.x - (center.x - 480) * (n - 1)
+				local oldDist = math.sqrt((oldTouch.x - oldTouch2.x) * (oldTouch.x - oldTouch2.x) + (oldTouch.y - oldTouch2.y) * (oldTouch.y - oldTouch2.y))
+				if oldDist > 1 then
+					local newDist = math.sqrt((touch.x - touch2.x) * (touch.x - touch2.x) + (touch.y - touch2.y) * (touch.y - touch2.y))
+					local n = newDist / oldDist
+					scale(n, page)
+					n = page.Zoom / old_Zoom
+					page.y = page.y - (center.y - 272) * (n - 1)
+					page.x = page.x - (center.x - 480) * (n - 1)
+				end
 			end
 		elseif ContextMenu and ((touch.y and (touch.y >= 544 - 80 or touch.y <= 80)) or (oldTouch.y and (oldTouch.y >= 544 - 80 or oldTouch.y <= 80))) then
 			do
@@ -661,43 +716,25 @@ function Reader.input(oldPad, pad, oldTouch, touch, oldTouch2, touch2)
 		if (touch.y and touch.y >= 544 - 80 or oldTouch.y and oldTouch.y >= 544 - 80) and (touchMode == TOUCH_IDLE or touchMode == TOUCH_READ) then
 			if touch.x and touch.x > 180 and touch.x < 780 and allPages.Count and allPages.Count > 1 then
 				local newPage = math.min(math.max(1, math.floor((touch.x - 200) / (560 / (allPages.Count - 1)) + 1)), allPages.Count)
-				if is_down and orientation == "Vertical" then
+				if is_down and isVerticalOrientation(orientation) then
 					newPage = allPages.Count - newPage + 1
 				end
-				if newPage < allPages.Page then
-					repeat
-						swipe("RIGHT")
-					until newPage == allPages.Page
-					if readDirection == "LEFT" then
-						allPages.PrevPage = allPages.Page + 1
-					else
-						allPages.PrevPage = allPages.Page - 1
-					end
-				elseif newPage > allPages.Page then
-					repeat
-						swipe("LEFT")
-					until newPage == allPages.Page
-					if readDirection == "LEFT" then
-						allPages.PrevPage = allPages.Page + 1
-					else
-						allPages.PrevPage = allPages.Page - 1
-					end
-				end
+				jumpToPage(newPage)
 			elseif not oldTouch.x and touch.x then
-				if readDirection == "LEFT" or is_down and orientation == "Vertical" then
+				if readDirection == "LEFT" or is_down and isVerticalOrientation(orientation) then
 					if touch.x < 88 and currentChapterNumber < #Chapters then
 						if Cache.isCached(Chapters[currentChapterNumber].Manga) then
 							Cache.setBookmark(Chapters[currentChapterNumber], true)
 						end
 						Reader.loadChapter(currentChapterNumber + 1)
 					elseif touch.x > 960 - 88 and currentChapterNumber > 1 then
-						Reader.loadChapter(currentChapterNumber - 1)
 						startPage = false
+						Reader.loadChapter(currentChapterNumber - 1)
 					end
 				else
 					if touch.x < 88 and currentChapterNumber > 1 then
-						Reader.loadChapter(currentChapterNumber - 1)
 						startPage = false
+						Reader.loadChapter(currentChapterNumber - 1)
 					elseif touch.x > 960 - 88 and currentChapterNumber < #Chapters then
 						if Cache.isCached(Chapters[currentChapterNumber].Manga) then
 							Cache.setBookmark(Chapters[currentChapterNumber], true)
@@ -977,61 +1014,16 @@ function Reader.update()
 			return
 		end
 		gesture_touch_update()
-		if allPages.PrevPage and allPages.PrevPage ~= allPages.Page and (((is_down and currentPageOffset.y or currentPageOffset.x) >= 0 and allPages.PrevPage > allPages.Page or (is_down and currentPageOffset.y or currentPageOffset.x) <= 0 and allPages.PrevPage < allPages.Page) and orientation == "Horizontal" or ((is_down and -currentPageOffset.x or currentPageOffset.y) >= 0 and allPages.PrevPage > allPages.Page or (is_down and -currentPageOffset.x or currentPageOffset.y) <= 0 and allPages.PrevPage < allPages.Page) and orientation == "Vertical") then
-			if allPages.PrevPage > 0 and allPages.PrevPage <= #allPages then
-				deletePageImage(allPages.PrevPage)
-			end
-			local p = allPages.Page + math.sign(allPages.Page - allPages.PrevPage)
-			if p > 0 and p <= #allPages then
-				if not allPages[p].Image and not (allPages[p].Link == "LoadPrev" or allPages[p].Link == "LoadNext") then
-					if allPages[p].Extract then
-						local new_page = allPages[p]
-						Threads.addTask(
-							new_page,
-							{
-								Type = "UnZipFile",
-								Path = new_page.Path,
-								Extract = new_page.Extract,
-								DestPath = "ux0:data/noboru/temp/cache.image",
-								OnComplete = function()
-									Threads.insertTask(
-										new_page,
-										{
-											Type = "Image",
-											Table = new_page,
-											Path = "temp/cache.image",
-											Index = "Image",
-											Animated = Settings.AnimatedGif
-										}
-									)
-								end
-							}
-						)
-					elseif allPages[p].Path then
-						Threads.addTask(
-							allPages[p],
-							{
-								Type = "Image",
-								Path = allPages[p].Path,
-								Table = allPages[p],
-								Index = "Image",
-								Animated = Settings.AnimatedGif
-							}
-						)
-					elseif allPages[p].Link then
-						Threads.addTask(
-							allPages[p],
-							{
-								Type = "ImageDownload",
-								Link = allPages[p].Link,
-								Table = allPages[p],
-								Index = "Image",
-								Animated = Settings.AnimatedGif
-							}
-						)
-					else
-						ParserManager.loadPageImage(Chapters[currentChapterNumber].Manga.ParserID, allPages[p][1], allPages[p], p, false)
-					end
+		-- Preload next/prev page once when current page is ready (no 60 FPS PrevPage eviction or infinite failed retry!)
+		local curPageObj = allPages[allPages.Page]
+		if curPageObj and curPageObj.Image and math.abs(currentPageOffset.x) < 10 and math.abs(currentPageOffset.y) < 10 then
+			local dir = (allPages.PrevPage and allPages.PrevPage ~= allPages.Page) and math.sign(allPages.Page - allPages.PrevPage) or (readDirection == "LEFT" and -1 or 1)
+			local preloadOrder = { allPages.Page + dir, allPages.Page - dir }
+			for _, p in ipairs(preloadOrder) do
+				local pt = allPages[p]
+				if pt and not pt.Image and not pt._loadAttempted and not (pt.Link == "LoadPrev" or pt.Link == "LoadNext") then
+					loadPageImage(p, true)
+					break
 				end
 			end
 		end
@@ -1087,6 +1079,8 @@ function Reader.update()
 							page.Zoom = 960 / page.Width
 						elseif autozoom == "Height" then
 							page.Zoom = 544 / page.Height
+						else
+							page.Zoom = 960 / page.Width
 						end
 						if page.Width * page.Zoom >= 960 then
 							if i == 0 then
@@ -1105,7 +1099,7 @@ function Reader.update()
 						end
 						page.start_Zoom = page.Zoom
 					end
-				elseif orientation == "Vertical" then
+				elseif isVerticalOrientation(orientation) then
 					if is_down then
 						page.Width, page.Height, page.x, page.y = Image.Width, Image.Height, 480 - i * 960, 272
 						Console.write("Added " .. allPages.Page + i)
@@ -1151,6 +1145,8 @@ function Reader.update()
 							page.Zoom = 544 / page.Width
 						elseif autozoom == "Height" then
 							page.Zoom = 960 / page.Height
+						else
+							page.Zoom = 544 / page.Width
 						end
 						if page.Width * page.Zoom >= 544 then
 							if i == 0 then
@@ -1411,44 +1407,57 @@ function Reader.draw()
 			local page = allPages[allPages.Page + i]
 			if page and page.Image then
 				if type(page.Image.e or page.Image) == "table" and page.Image.Parts then
+					local vAngle = getVerticalAngle(orientation)
 					for k = 1, page.Image.Parts do
 						if page.Image[k] and page.Image[k].e then
-							local Height = Graphics.getImageHeight(page.Image[k].e)
+							local Height = page.Image[k].Height or Graphics.getImageHeight(page.Image[k].e)
+							local sliceW = page.Image[k].Width or page.Width
 							if orientation == "Horizontal" then
-								local x, y = math.ceil((currentPageOffset.x + page.x) * 4) / 4, currentPageOffset.y + page.y + (k - 1) * page.Image.SliceHeight * page.Zoom - page.Height / 2 * page.Zoom + page.Image.SliceHeight / 2 * page.Zoom
-								Graphics.fillRect(x - page.Width / 2 * page.Zoom, x + page.Width / 2 * page.Zoom, y - Height / 2 * page.Zoom, y + Height / 2 * page.Zoom, COLOR_BLACK)
-								Graphics.drawImageExtended(x, y, page.Image[k].e, 0, 0, page.Width, Height, 0, page.Zoom, page.Zoom)
-							elseif orientation == "Vertical" then
-								local x, y = math.ceil((currentPageOffset.x + page.x) * 4) / 4 - (k - 1) * page.Image.SliceHeight * page.Zoom + page.Height / 2 * page.Zoom - page.Image.SliceHeight / 2 * page.Zoom, currentPageOffset.y + page.y
-								Graphics.fillRect(x - Height / 2 * page.Zoom, x + Height / 2 * page.Zoom, y - page.Width / 2 * page.Zoom, y + page.Width / 2 * page.Zoom, COLOR_BLACK)
-								Graphics.drawImageExtended(x, y, page.Image[k].e, 0, 0, page.Width, Height, PI / 2, page.Zoom, page.Zoom)
+								local x = math.ceil((currentPageOffset.x + page.x) * 4) / 4
+								local y = currentPageOffset.y + page.y + (k - 1) * page.Image.SliceHeight * page.Zoom - page.Height / 2 * page.Zoom + Height / 2 * page.Zoom
+								local halfH = Height / 2 * page.Zoom
+								if y + halfH >= 0 and y - halfH <= 544 then
+									Graphics.fillRect(x - page.Width / 2 * page.Zoom, x + page.Width / 2 * page.Zoom, y - halfH, y + halfH, COLOR_BLACK)
+									Graphics.drawImageExtended(x, y, page.Image[k].e, 0, 0, sliceW, Height, 0, page.Zoom, page.Zoom)
+								end
+							elseif isVerticalOrientation(orientation) then
+								local x = math.ceil((currentPageOffset.x + page.x) * 4) / 4 - (k - 1) * page.Image.SliceHeight * page.Zoom + page.Height / 2 * page.Zoom - Height / 2 * page.Zoom
+								local y = currentPageOffset.y + page.y
+								local halfH = Height / 2 * page.Zoom
+								if x + halfH >= 0 and x - halfH <= 960 then
+									Graphics.fillRect(x - halfH, x + halfH, y - page.Width / 2 * page.Zoom, y + page.Width / 2 * page.Zoom, COLOR_BLACK)
+									Graphics.drawImageExtended(x, y, page.Image[k].e, 0, 0, sliceW, Height, vAngle, page.Zoom, page.Zoom)
+								end
 							end
 						else
 							if orientation == "Horizontal" then
 								local loading = Language[Settings.Language].READER.LOADING_SEGMENT .. string.sub("...", 1, math.ceil(Timer.getTime(GlobalTimer) / 250) % 4)
 								local Width = Font.getTextWidth(FONT16, loading)
-								Font.print(FONT16, currentPageOffset.x + 960 * i + 480 - Width / 2, currentPageOffset.y + page.y + (k - 1) * page.Image.SliceHeight * page.Zoom - page.Height / 2 * page.Zoom + 10 * page.Zoom, loading, COLOR_FONT)
-							elseif orientation == "Vertical" then
+								Font.print(FONT16, currentPageOffset.x + (is_down and 0 or 960 * i) + 480 - Width / 2, currentPageOffset.y + page.y + (k - 1) * page.Image.SliceHeight * page.Zoom - page.Height / 2 * page.Zoom + 10 * page.Zoom, loading, COLOR_FONT)
+							elseif isVerticalOrientation(orientation) then
 								local loading = Language[Settings.Language].READER.LOADING_SEGMENT .. string.sub("...", 1, math.ceil(Timer.getTime(GlobalTimer) / 250) % 4)
 								local Width = Font.getTextWidth(FONT16, loading)
-								Font.print(FONT16, currentPageOffset.x - Width + page.x - ((k - 1) * page.Image.SliceHeight * page.Zoom - page.Height / 2 * page.Zoom + 10 * page.Zoom), currentPageOffset.y + 272 + 544 * i, loading, COLOR_FONT)
+								Font.print(FONT16, currentPageOffset.x - Width + page.x - ((k - 1) * page.Image.SliceHeight * page.Zoom - page.Height / 2 * page.Zoom + 10 * page.Zoom), currentPageOffset.y + 272 + (is_down and 0 or 544 * i), loading, COLOR_FONT)
 							end
 						end
 					end
 				else
+					local vAngle = getVerticalAngle(orientation)
 					if type(page.Image.e or page.Image) == "table" then
 						local all_delay = 0
 						for k = 1, #page.Image do
-							all_delay = all_delay + page.Image[k].Delay
+							all_delay = all_delay + (page.Image[k].Delay or 0)
 						end
-						local anim_timer = Timer.getTime(GlobalTimer) % all_delay
 						local frame = 1
-						for k = 1, #page.Image do
-							if anim_timer > page.Image[k].Delay then
-								frame = frame + 1
-								anim_timer = anim_timer - page.Image[k].Delay
-							else
-								break
+						if all_delay > 0 then
+							local anim_timer = Timer.getTime(GlobalTimer) % all_delay
+							for k = 1, #page.Image do
+								if anim_timer > (page.Image[k].Delay or 0) then
+									frame = frame + 1
+									anim_timer = anim_timer - (page.Image[k].Delay or 0)
+								else
+									break
+								end
 							end
 						end
 						if page.Image[frame] and page.Image[frame].Image and page.Image[frame].Image.e then
@@ -1456,9 +1465,9 @@ function Reader.draw()
 							if orientation == "Horizontal" then
 								Graphics.fillRect(x - page.Width / 2 * page.Zoom, x + page.Width / 2 * page.Zoom, y - page.Height / 2 * page.Zoom, y + page.Height / 2 * page.Zoom, COLOR_BLACK)
 								Graphics.drawImageExtended(x, y, page.Image[frame].Image.e, 0, 0, page.Width, page.Height, 0, page.Zoom, page.Zoom)
-							elseif orientation == "Vertical" then
+							elseif isVerticalOrientation(orientation) then
 								Graphics.fillRect(x - page.Height / 2 * page.Zoom, x + page.Height / 2 * page.Zoom, y - page.Width / 2 * page.Zoom, y + page.Width / 2 * page.Zoom, COLOR_BLACK)
-								Graphics.drawImageExtended(x, y, page.Image[frame].Image.e, 0, 0, page.Width, page.Height, PI / 2, page.Zoom, page.Zoom)
+								Graphics.drawImageExtended(x, y, page.Image[frame].Image.e, 0, 0, page.Width, page.Height, vAngle, page.Zoom, page.Zoom)
 							end
 						end
 					else
@@ -1466,34 +1475,59 @@ function Reader.draw()
 						if orientation == "Horizontal" then
 							Graphics.fillRect(x - page.Width / 2 * page.Zoom, x + page.Width / 2 * page.Zoom, y - page.Height / 2 * page.Zoom, y + page.Height / 2 * page.Zoom, COLOR_BLACK)
 							Graphics.drawImageExtended(x, y, page.Image.e, 0, 0, page.Width, page.Height, 0, page.Zoom, page.Zoom)
-						elseif orientation == "Vertical" then
+						elseif isVerticalOrientation(orientation) then
 							Graphics.fillRect(x - page.Height / 2 * page.Zoom, x + page.Height / 2 * page.Zoom, y - page.Width / 2 * page.Zoom, y + page.Width / 2 * page.Zoom, COLOR_BLACK)
-							Graphics.drawImageExtended(x, y, page.Image.e, 0, 0, page.Width, page.Height, PI / 2, page.Zoom, page.Zoom)
+							Graphics.drawImageExtended(x, y, page.Image.e, 0, 0, page.Width, page.Height, vAngle, page.Zoom, page.Zoom)
 						end
 					end
 				end
 			elseif page then
-				local precentage = Threads.getProgress(page)
-				local loading = Language[Settings.Language].READER.LOADING_PAGE .. string.sub("...", 1, math.ceil(Timer.getTime(GlobalTimer) / 250) % 4)
-				local Width = Font.getTextWidth(FONT16, loading)
-				if orientation == "Horizontal" then
-					Font.print(FONT16, currentPageOffset.x + 960 * (is_down and 0 or i) + 480 - Width / 2, 272 + currentPageOffset.y + 544 * (is_down and i or 0) - 10, loading, COLOR_FONT)
-					Graphics.fillEmptyRect(currentPageOffset.x + 960 * (is_down and 0 or i) + 480 - 52, currentPageOffset.x + 960 * (is_down and 0 or i) + 480 + 53, 272 + currentPageOffset.y + 544 * (is_down and i or 0) + 20, 272 + currentPageOffset.y + 544 * (is_down and i or 0) + 32, COLOR_FONT)
-					Graphics.fillRect(currentPageOffset.x + 960 * (is_down and 0 or i) + 480 - 50, currentPageOffset.x + 960 * (is_down and 0 or i) + 480 - 50 + 100 * precentage, 272 + currentPageOffset.y + 544 * (is_down and i or 0) + 22, 272 + currentPageOffset.y + 544 * (is_down and i or 0) + 29, COLOR_FONT)
-				elseif orientation == "Vertical" then
-					Font.print(FONT16, 960 / 2 - Width / 2 + currentPageOffset.x + 960 * (is_down and i or 0), 272 + currentPageOffset.y + 544 * (is_down and 0 or i) - 10, loading, COLOR_FONT)
-					Graphics.fillEmptyRect(currentPageOffset.x + 960 * (is_down and i or 0) + 480 - 52, currentPageOffset.x + 960 * (is_down and i or 0) + 480 + 53, 272 + currentPageOffset.y + 544 * (is_down and 0 or i) + 20, 272 + currentPageOffset.y + 544 * (is_down and 0 or i) + 32, COLOR_FONT)
-					Graphics.fillRect(currentPageOffset.x + 960 * (is_down and i or 0) + 480 - 50, currentPageOffset.x + 960 * (is_down and i or 0) + 480 - 50 + 100 * precentage, 272 + currentPageOffset.y + 544 * (is_down and 0 or i) + 22, 272 + currentPageOffset.y + 544 * (is_down and 0 or i) + 29, COLOR_FONT)
+				if page.LoadError then
+					local errText = "Error: " .. tostring(page.LoadError)
+					local hintText = "Tap top-right Refresh to retry"
+					local w1 = Font.getTextWidth(FONT16, errText)
+					local w2 = Font.getTextWidth(FONT16, hintText)
+					local cx = 480 + currentPageOffset.x + (orientation == "Horizontal" and (is_down and 0 or 960 * i) or (is_down and -960 * i or 0))
+					local cy = 272 + currentPageOffset.y + (orientation == "Horizontal" and (is_down and 544 * i or 0) or (is_down and 0 or 544 * i))
+					Font.print(FONT16, cx - w1 / 2, cy - 16, errText, COLOR_CRIMSON)
+					Font.print(FONT16, cx - w2 / 2, cy + 10, hintText, COLOR_SUBFONT)
+				else
+					local precentage = Threads.getProgress(page)
+					local loading = Language[Settings.Language].READER.LOADING_PAGE .. string.sub("...", 1, math.ceil(Timer.getTime(GlobalTimer) / 250) % 4)
+					local Width = Font.getTextWidth(FONT16, loading)
+					if orientation == "Horizontal" then
+						Font.print(FONT16, currentPageOffset.x + 960 * (is_down and 0 or i) + 480 - Width / 2, 272 + currentPageOffset.y + 544 * (is_down and i or 0) - 10, loading, COLOR_FONT)
+						Graphics.fillEmptyRect(currentPageOffset.x + 960 * (is_down and 0 or i) + 480 - 52, currentPageOffset.x + 960 * (is_down and 0 or i) + 480 + 53, 272 + currentPageOffset.y + 544 * (is_down and i or 0) + 20, 272 + currentPageOffset.y + 544 * (is_down and i or 0) + 32, COLOR_FONT)
+						Graphics.fillRect(currentPageOffset.x + 960 * (is_down and 0 or i) + 480 - 50, currentPageOffset.x + 960 * (is_down and 0 or i) + 480 - 50 + 100 * precentage, 272 + currentPageOffset.y + 544 * (is_down and i or 0) + 22, 272 + currentPageOffset.y + 544 * (is_down and i or 0) + 29, COLOR_FONT)
+					elseif isVerticalOrientation(orientation) then
+						local vOffsetX = 960 * (is_down and -i or 0)
+						Font.print(FONT16, 960 / 2 - Width / 2 + currentPageOffset.x + vOffsetX, 272 + currentPageOffset.y + 544 * (is_down and 0 or i) - 10, loading, COLOR_FONT)
+						Graphics.fillEmptyRect(currentPageOffset.x + vOffsetX + 480 - 52, currentPageOffset.x + vOffsetX + 480 + 53, 272 + currentPageOffset.y + 544 * (is_down and 0 or i) + 20, 272 + currentPageOffset.y + 544 * (is_down and 0 or i) + 32, COLOR_FONT)
+						Graphics.fillRect(currentPageOffset.x + vOffsetX + 480 - 50, currentPageOffset.x + vOffsetX + 480 - 50 + 100 * precentage, 272 + currentPageOffset.y + 544 * (is_down and 0 or i) + 22, 272 + currentPageOffset.y + 544 * (is_down and 0 or i) + 29, COLOR_FONT)
+					end
 				end
 			end
+		end
+		-- Visual comfort filter overlay (Dim / Sepia / Invert tint)
+		if Settings.ReaderFilter == "Dim" then
+			Graphics.fillRect(0, 960, 0, 544, Color.new(0, 0, 0, 90))
+		elseif Settings.ReaderFilter == "Sepia" then
+			Graphics.fillRect(0, 960, 0, 544, Color.new(112, 66, 20, 55))
+		elseif Settings.ReaderFilter == "Invert" then
+			Graphics.fillRect(0, 960, 0, 544, Color.new(15, 18, 28, 120))
 		end
 		if allPages.Page <= (allPages.Count or 0) and allPages.Page > 0 then
 			local Counter = allPages.Page .. "/" .. allPages.Count
 			if readDirection == "LEFT" then
 				Counter = (allPages.Count - allPages.Page + 1) .. "/" .. allPages.Count
 			end
+			if Settings.ShowStatusBar and System.getTime then
+				local hh, mm = System.getTime()
+				local bat = System.getBatteryPercentage and (System.getBatteryPercentage() .. "%") or ""
+				Counter = string.format("%02d:%02d  %s  %s", hh or 0, mm or 0, bat, Counter)
+			end
 			local Width = Font.getTextWidth(FONT16, Counter) + 20
-			Graphics.fillRect(960 - Width, 960, counterShift, counterShift + Font.getTextHeight(FONT16, Counter) + 4, Color.new(0, 0, 0, 128))
+			Graphics.fillRect(960 - Width, 960, counterShift, counterShift + Font.getTextHeight(FONT16, Counter) + 4, Color.new(0, 0, 0, 140))
 			Font.print(FONT16, 970 - Width, counterShift, Counter, COLOR_WHITE)
 		end
 	end
@@ -1520,11 +1554,11 @@ function Reader.draw()
 				current_page = math.max(1, math.min(current_page, allPages.Count))
 				Font.print(FONT26, 180 - Font.getTextWidth(FONT26, allPages.Count), 544 - 80 * MenuFade + 23, allPages.Count, COLOR_WHITE)
 				Font.print(FONT26, 780, 544 - 80 * MenuFade + 23, current_page, COLOR_WHITE)
-			elseif orientation == "Vertical" and is_down then
+			elseif isVerticalOrientation(orientation) and is_down then
 				if allPages.Count == 1 then
 					point = 560
 				else
-					point = (((allPages.Count - allPages.Page + 1) - 1) * 560 / (allPages.Count - 1))
+					point = (((allPages.Count - current_page + 1) - 1) * 560 / (allPages.Count - 1))
 				end
 				Graphics.fillRect(200, 760, 544 - 80 * MenuFade + 39, 544 - 80 * MenuFade + 41, BLUE_COLOR)
 				Graphics.fillRect(200, 200 + point, 544 - 80 * MenuFade + 39, 544 - 80 * MenuFade + 41, GRAY_COLOR)
@@ -1550,12 +1584,12 @@ function Reader.draw()
 			Graphics.drawImage(960 - 32 - 24, 544 - 80 * MenuFade + 40 - 12, rightArrowIcon.e, COLOR_GRAY)
 		end
 		if Chapters[currentChapterNumber] then
-			local manga_name = Chapters[currentChapterNumber].Manga.Name
-			local chapter_name = Chapters[currentChapterNumber].Name
+			local manga_name = Chapters[currentChapterNumber].Manga.Name or ""
+			local chapter_name = Chapters[currentChapterNumber].Name or ""
 			local dif = math.max(Font.getTextWidth(BONT30, manga_name) - 960 + 88 + 32 + 24 + 32 + 24 + 32 + 32, 0)
 			local dif_ch = math.max(Font.getTextWidth(FONT16, chapter_name) - 960 + 88 + 32 + 24 + 32 + 24 + 32 + 32, 0)
-			local ms = 50 * string.len(manga_name)
-			local ms_ch = 50 * string.len(chapter_name)
+			local ms = math.max(1, 50 * string.len(manga_name))
+			local ms_ch = math.max(1, 50 * string.len(chapter_name))
 			local t = math.min(math.max(0, Timer.getTime(mangaNameTickerTimer) - 1500), ms)
 			local t_ch = math.min(math.max(0, Timer.getTime(chapterNameTickerTimer) - 1500), ms_ch)
 			Font.print(BONT30, 88 - dif * t / ms, 80 * MenuFade - 73, manga_name, COLOR_WHITE)
@@ -1565,11 +1599,7 @@ function Reader.draw()
 			Graphics.fillRect(960 - 88 - 32 - 24 - 32, 960, 0, 80 * MenuFade, BACK_COLOR)
 			if currentState == STATE_READING then
 				Graphics.drawImage(960 - 32 - 24 - 32 - 32 - 24, 80 * MenuFade - 40 - 12, RefreshIcon.e, COLOR_WHITE)
-				if allPages[allPages.Page] and (allPages[allPages.Page].Link or Chapters[currentChapterNumber].Manga.ParserID == "IMPORTED" or allPages[allPages.Page].Path) then
-					Graphics.drawImage(960 - 32 - 24, 80 * MenuFade - 40 - 12, OptionsIcon.e, COLOR_WHITE)
-				else
-					Graphics.drawImage(960 - 32 - 24, 80 * MenuFade - 40 - 12, OptionsIcon.e, COLOR_GRAY)
-				end
+				Graphics.drawImage(960 - 32 - 24, 80 * MenuFade - 40 - 12, OptionsIcon.e, COLOR_WHITE)
 			end
 			if Timer.getTime(mangaNameTickerTimer) > 3500 + ms then
 				Timer.reset(mangaNameTickerTimer)
@@ -1581,7 +1611,7 @@ function Reader.draw()
 			Graphics.fillRect(0, 88, 0, 80 * MenuFade, BACK_COLOR)
 			Graphics.fillRect(960 - 88 - 32 - 24 - 32, 960, 0, 80 * MenuFade, BACK_COLOR)
 		end
-		if CursorFade >= 0 then
+		if CursorFade > 0 then
 			local ks = math.ceil(2 * math.sin(Timer.getTime(GlobalTimer) / 100))
 			local shift = 80 * (1 - MenuFade)
 			for i = ks, ks + 1 do
@@ -1597,6 +1627,14 @@ end
 
 function Reader.loadChapter(chapter)
 	currentState = STATE_LOADING
+	gestureZoom = false
+	currentPageOffset.x = 0
+	currentPageOffset.y = 0
+	velX, velY = 0, 0
+	-- Free all previous chapter textures and cancel active tasks (prevents VRAM leak!)
+	for i = 1, #allPages do
+		deletePageImage(i)
+	end
 	if not Chapters[chapter] then
 		Console.error("Error loading chapter")
 		exit()
@@ -1621,7 +1659,11 @@ function Reader.loadChapter(chapter)
 end
 
 function Reader.updateSettings()
-	local settings = CuSettings.load(Chapters[1].Manga)
+	gestureZoom = false
+	currentPageOffset.x = 0
+	currentPageOffset.y = 0
+	velX, velY = 0, 0
+	local settings = Chapters[1] and CuSettings.load(Chapters[1].Manga)
 	local old_read_dir = readDirection
 	if settings then
 		readDirection = settings.ReaderDirection == "Default" and Settings.ReaderDirection or settings.ReaderDirection
@@ -1638,7 +1680,7 @@ function Reader.updateSettings()
 				j = j - 1
 			end
 			local zpage = allPages[0]
-			if allPages[#allPages].Link == "LoadNext" or allPages[#allPages].Link == "LoadPrev" then
+			if allPages[#allPages] and (allPages[#allPages].Link == "LoadNext" or allPages[#allPages].Link == "LoadPrev") then
 				allPages[0] = allPages[#allPages]
 				allPages[#allPages] = nil
 			end
@@ -1656,12 +1698,12 @@ function Reader.updateSettings()
 end
 
 function Reader.load(chapters, num)
-	if not chapters[1] then
+	if not chapters or not chapters[num] then
 		Console.error("Error loading chapter")
 		AppMode = MENU
 		return
 	end
-	local settings = CuSettings.load(chapters[1].Manga)
+	local settings = CuSettings.load(chapters[num].Manga)
 	if settings then
 		readDirection = settings.ReaderDirection == "Default" and Settings.ReaderDirection or settings.ReaderDirection
 		is_down = readDirection == "DOWN"

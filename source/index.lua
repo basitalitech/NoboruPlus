@@ -43,9 +43,9 @@ end
 
 RemoveDirectory = removeDirectory
 
-if System.checkApp("NOBORUPDT") then
-	System.removeApp("NOBORUPDT")
-	removeDirectory("ux0:data/noboru/NOBORU")
+if System.checkApp("NOBPLUPDT") then
+	System.removeApp("NOBPLUPDT")
+	removeDirectory("ux0:data/noboruplus/NOBORUPLUS")
 end
 
 System.removeApp = nil

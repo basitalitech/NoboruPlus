@@ -28,6 +28,10 @@ local parsersList = {}
 
 local chaptersFolderSize
 local cacheFolderSize
+local sizeScanCo = nil
+local lastLibraryVersion = -1
+local lastLibrarySort = nil
+local librarySearchQuery = ""
 local sure_clear_library
 local sure_clear_chapters
 local sure_clear_all_cache
@@ -104,8 +108,8 @@ end
 
 local function loadMangaImage(manga)
 	if CustomCovers.hasCustomCover(manga) then
-		local customCoverPath = "ux0:data/noboru/cache/" .. Cache.getKey(manga) .. "/custom_cover.image"
-		if doesFileExist(customCoverPath) and System.getPictureResolution(customCoverPath) or -1 > 0 then
+		local customCoverPath = DATA_ROOT .. "cache/" .. Cache.getKey(manga) .. "/custom_cover.image"
+		if doesFileExist(customCoverPath) and (System.getPictureResolution(customCoverPath) or -1) > 0 then
 			Threads.addTask(
 				manga,
 				{
@@ -128,9 +132,7 @@ local function loadMangaImage(manga)
 			end
 			local cover = CustomCovers.getCustomCover(manga)
 			local cacheKey = Cache.getKey(manga)
-			local t = {}
-			if cover.Path then
-				copyFile(cover.Path:find("^...?0:") and cover.Path or ("ux0:data/noboru/" .. cover.Path), "ux0:data/noboru/cache/" .. cacheKey .. "/custom_cover.image")
+			local function queueCustomCoverDecode()
 				Threads.addTask(
 					manga,
 					{
@@ -147,70 +149,20 @@ local function loadMangaImage(manga)
 						end
 					}
 				)
-			elseif cover.ParserID then
-				Threads.insertTask(
-					manga,
-					{
-						Type = "function",
-						OnComplete = function()
-							ParserManager.getPageImage(cover.ParserID, cover.Link, t)
-							while ParserManager.check(t) do
-								coroutine.yield(false)
-							end
-							Threads.insertTask(
-								manga,
-								{
-									Type = "FileDownload",
-									Link = t.Link,
-									Path = "ux0:data/noboru/cache/" .. cacheKey .. "/custom_cover.image",
-									OnComplete = function()
-										Threads.addTask(
-											manga,
-											{
-												Type = "Image",
-												Path = customCoverPath,
-												Table = manga,
-												MaxHeight = MANGA_HEIGHT * 2,
-												Index = "newImage",
-												OnFinalComplete = function()
-													if manga.Image ~= nil and type(manga.Image) == "table" and manga.Image.Type == "image" then
-														manga.Image:free()
-													end
-													manga.Image = manga.newImage
-												end
-											}
-										)
-									end
-								}
-							)
-						end
-					}
-				)
-			elseif cover.Link then
+			end
+			if cover and cover.Path then
+				copyFile(cover.Path:find("^...?0:") and cover.Path or (DATA_ROOT .. cover.Path), customCoverPath)
+				queueCustomCoverDecode()
+			elseif cover and cover.ParserID then
+				ParserManager.resolvePageAndDownload(cover.ParserID, cover.Link, customCoverPath, queueCustomCoverDecode)
+			elseif cover and cover.Link then
 				Threads.insertTask(
 					manga,
 					{
 						Type = "FileDownload",
 						Link = cover.Link,
-						Path = "ux0:data/noboru/cache/" .. cacheKey .. "/custom_cover.image",
-						OnComplete = function()
-							Threads.addTask(
-								manga,
-								{
-									Type = "Image",
-									Path = customCoverPath,
-									Table = manga,
-									MaxHeight = MANGA_HEIGHT * 2,
-									Index = "newImage",
-									OnFinalComplete = function()
-										if manga.Image ~= nil and type(manga.Image) == "table" and manga.Image.Type == "image" then
-											manga.Image:free()
-										end
-										manga.Image = manga.newImage
-									end
-								}
-							)
-						end
+						Path = customCoverPath,
+						OnComplete = queueCustomCoverDecode
 					}
 				)
 			else
@@ -219,7 +171,7 @@ local function loadMangaImage(manga)
 		end
 	else
 		local path = manga.Path or ("cache/" .. Cache.getKey(manga) .. "/cover.image")
-		if path and doesFileExist("ux0:data/noboru/" .. path) and System.getPictureResolution("ux0:data/noboru/" .. path) or -1 > 0 then
+		if path and doesFileExist(DATA_ROOT .. path) and (System.getPictureResolution(DATA_ROOT .. path) or -1) > 0 then
 			Threads.addTask(
 				manga,
 				{
@@ -448,6 +400,9 @@ function Catalogs.input(oldpad, pad, oldtouch, touch)
 	elseif status == "LIBRARY" then
 		if Controls.check(pad, SCE_CTRL_TRIANGLE) and not Controls.check(oldpad, SCE_CTRL_TRIANGLE) then
 			ParserManager.updateCounters()
+		elseif Controls.check(pad, SCE_CTRL_SQUARE) and not Controls.check(oldpad, SCE_CTRL_SQUARE) then
+			Keyboard.show(Language[Settings.Language].APP.SEARCH, librarySearchQuery, 64, TYPE_DEFAULT, MODE_TEXT, OPT_NO_AUTOCAP)
+			keyboardMode = "LIBRARY_SEARCH"
 		end
 	end
 	if slider.V ~= 0 or Controls.check(pad, SCE_CTRL_RTRIGGER) or Controls.check(pad, SCE_CTRL_LTRIGGER) or touch.x then
@@ -578,10 +533,12 @@ function GenPanels()
 	Panels["LIBRARY"] = {
 		"L\\R",
 		"DPad",
+		"Square",
 		"Triangle",
 		"Cross",
 		["L\\R"] = Language[Settings.Language].PANEL.CHANGE_SECTION,
 		DPad = Language[Settings.Language].PANEL.CHOOSE,
+		Square = Language[Settings.Language].APP.SEARCH,
 		Cross = Language[Settings.Language].PANEL.SELECT,
 		Triangle = Language[Settings.Language].PANEL.UPDATE
 	}
@@ -656,8 +613,25 @@ function Catalogs.update()
 				end
 			end
 		end
-		if status == "LIBRARY" and #currentMangaList ~= #Database.getMangaList() then
-			currentMangaList = Database.getMangaList()
+		if status == "LIBRARY" then
+			local dbVer = Database.getVersion()
+			if dbVer ~= lastLibraryVersion or Settings.LibrarySorting ~= lastLibrarySort then
+				local fullList = Database.getMangaList()
+				if librarySearchQuery ~= "" then
+					local q = librarySearchQuery:lower()
+					local filtered = {}
+					for idx = 1, #fullList do
+						if (fullList[idx].Name or ""):lower():find(q, 1, true) then
+							filtered[#filtered + 1] = fullList[idx]
+						end
+					end
+					currentMangaList = filtered
+				else
+					currentMangaList = fullList
+				end
+				lastLibraryVersion = dbVer
+				lastLibrarySort = Settings.LibrarySorting
+			end
 		elseif status == "HISTORY" then
 			currentMangaList = Cache.getHistory()
 		end
@@ -673,8 +647,13 @@ function Catalogs.update()
 			list = ChapterSaver.getDownloadingList()
 			item = downloadSelector:getSelected()
 		elseif status == "SETTINGS" then
+			if sizeScanCo and coroutine.status(sizeScanCo) ~= "dead" then
+				coroutine.resume(sizeScanCo)
+			else
+				sizeScanCo = nil
+			end
 			list = Settings.list()
-			Panels["SETTINGS"].Cirlce = Settings.inTab() and Language[Settings.Language].PANEL.BACK
+			Panels["SETTINGS"].Circle = Settings.inTab() and Language[Settings.Language].PANEL.BACK
 			if Settings.getTab() == "AdvancedChaptersDeletion" then
 				if #list > 0 then
 					Panels["SETTINGS"].Cross = Language[Settings.Language].PANEL.READ
@@ -733,6 +712,10 @@ function Catalogs.update()
 				Catalogs.terminate()
 				page = newPage
 			end
+		elseif keyboardMode == "LIBRARY_SEARCH" and Keyboard.getState() == FINISHED then
+			librarySearchQuery = (Keyboard.getInput() or ""):gsub("^%s+", ""):gsub("%s+$", "")
+			lastLibraryVersion = -1
+			Catalogs.terminate()
 		end
 		keyboardMode = "NONE"
 		Keyboard.clear()
@@ -890,29 +873,39 @@ function Catalogs.draw()
 				if task == "Language" then
 					Font.print(FONT16, 225, y - 44, LanguageNames[Settings.Language][Settings.Language], COLOR_FONT)
 				elseif task == "ClearChapters" then
-					if chaptersFolderSize == nil then
+					if chaptersFolderSize == nil and not sizeScanCo then
 						chaptersFolderSize = 0
-						local function getDirectorySize(dir)
-							local d = listDirectory(dir) or {}
-							for k = 1, #d do
-								if d[k].directory then
-									getDirectorySize(dir .. "/" .. d[k].name)
-								else
-									chaptersFolderSize = chaptersFolderSize + d[k].size
+						sizeScanCo = coroutine.create(function()
+							local total = 0
+							local steps = 0
+							local function scanDir(dir)
+								local d = listDirectory(dir) or {}
+								for k = 1, #d do
+									if d[k].directory then
+										scanDir(dir .. "/" .. d[k].name)
+									else
+										total = total + (d[k].size or 0)
+									end
+									steps = steps + 1
+									if steps % 32 == 0 then
+										chaptersFolderSize = total
+										coroutine.yield()
+									end
 								end
 							end
-						end
-						getDirectorySize("ux0:data/noboru/chapters")
-						if doesDirExist("uma0:data/noboru/chapters") then
-							getDirectorySize("uma0:data/noboru/chapters")
-						end
+							scanDir(DATA_ROOT .. "chapters")
+							if doesDirExist(UMA0_ROOT .. "chapters") then
+								scanDir(UMA0_ROOT .. "chapters")
+							end
+							chaptersFolderSize = total
+						end)
 					end
-					Font.print(FONT16, 225, y - 44, BytesToStr(chaptersFolderSize), COLOR_SUBFONT)
+					Font.print(FONT16, 225, y - 44, BytesToStr(chaptersFolderSize or 0), COLOR_SUBFONT)
 					if sure_clear_chapters > 0 then
 						Font.print(FONT16, 225, y - 24, Language[Settings.Language].SETTINGS.PressAgainToAccept, COLOR_CRIMSON)
 					end
 				elseif task == "ReaderOrientation" then
-					Font.print(FONT16, 225, y - 44, Language[Settings.Language].READER[Settings.Orientation], COLOR_SUBFONT)
+					Font.print(FONT16, 225, y - 44, Language[Settings.Language].READER[Settings.Orientation] or Settings.Orientation, COLOR_SUBFONT)
 				elseif task == "PreferredCatalogLanguage" then
 					Font.print(FONT16, 225, y - 44, Language[Settings.Language].PARSERS[Settings.ParserLanguage] or Settings.ParserLanguage or "error_type", COLOR_SUBFONT)
 				elseif task == "ShowNSFW" then
@@ -951,8 +944,6 @@ function Catalogs.draw()
 					Font.print(FONT16, 225, y - 44, Language[Settings.Language].YORN[Settings.PressEdgesToChangePage], COLOR_ROYAL_BLUE)
 				elseif task == "ProxyAuth" then
 					Font.print(FONT16, 225, y - 44, Settings.ProxyAuth, COLOR_SUBFONT)
-				elseif task == "ChapterSorting" then
-					Font.print(FONT16, 225, y - 44, Settings.ChapterSorting, COLOR_SUBFONT)
 				elseif task == "LeftStickDeadZone" then
 					local x = 0
 					for n = 1, #DeadZoneValues do
@@ -1001,44 +992,70 @@ function Catalogs.draw()
 						Font.print(FONT16, 225, y - 44, Language[Settings.Language].SETTINGS.PressAgainToAccept, COLOR_CRIMSON)
 					end
 				elseif task == "ClearAllCache" then
-					if cacheFolderSize == nil then
+					if cacheFolderSize == nil and not sizeScanCo then
 						cacheFolderSize = 0
-						local function getDirectorySize(dir)
-							local d = listDirectory(dir) or {}
-							for j = 1, #d do
-								local f = d[j]
-								if f.directory then
-									getDirectorySize(dir .. "/" .. f.name)
-								else
-									cacheFolderSize = cacheFolderSize + f.size
+						sizeScanCo = coroutine.create(function()
+							local total = 0
+							local steps = 0
+							local function scanDir(dir)
+								local d = listDirectory(dir) or {}
+								for j = 1, #d do
+									local f = d[j]
+									if f.directory then
+										scanDir(dir .. "/" .. f.name)
+									else
+										total = total + (f.size or 0)
+									end
+									steps = steps + 1
+									if steps % 32 == 0 then
+										cacheFolderSize = total
+										coroutine.yield()
+									end
 								end
 							end
-						end
-						getDirectorySize("ux0:data/noboru/cache")
+							scanDir(DATA_ROOT .. "cache")
+							cacheFolderSize = total
+						end)
 					end
-					Font.print(FONT16, 225, y - 44, BytesToStr(cacheFolderSize), COLOR_SUBFONT)
+					Font.print(FONT16, 225, y - 44, BytesToStr(cacheFolderSize or 0), COLOR_SUBFONT)
 					if sure_clear_all_cache > 0 then
 						Font.print(FONT16, 225, y - 24, Language[Settings.Language].SETTINGS.PressAgainToAccept, COLOR_CRIMSON)
 					end
 				elseif task == "ShowAuthor" then
-					Font.print(FONT16, 225, y - 44, "@creckeryop", COLOR_SUBFONT)
-					Font.print(FONT16, 225, y - 24, "Email: didager@ya.ru", COLOR_ROYAL_BLUE)
-				elseif task == "SupportDev" then
-					Font.print(FONT16, 225, y - 44, "https://paypal.me/creckeryop", COLOR_SUBFONT)
+					Font.print(FONT16, 225, y - 44, "NoboruPlus by @basitalitech (github.com/basitalitech/NoboruPlus)", COLOR_SUBFONT)
+					Font.print(FONT16, 225, y - 24, "Original NOBORU by @creckeryop", COLOR_ROYAL_BLUE)
 				elseif task == "ShowVersion" then
-					Font.print(FONT16, 225, y - 44, Settings.Version, COLOR_SUBFONT)
+					Font.print(FONT16, 225, y - 44, tostring(Settings.Version), COLOR_SUBFONT)
 				elseif task == "ReaderDirection" then
-					Font.print(FONT16, 225, y - 44, Language[Settings.Language].READER[Settings.ReaderDirection], COLOR_SUBFONT)
+					Font.print(FONT16, 225, y - 44, Language[Settings.Language].READER[Settings.ReaderDirection] or Settings.ReaderDirection, COLOR_SUBFONT)
 				elseif task == "SwapXO" then
 					Font.print(FONT16, 225, y - 44, Language[Settings.Language].SETTINGS[Settings.KeyType], COLOR_SUBFONT)
 				elseif task == "CheckUpdate" then
-					Font.print(FONT16, 225, y - 44, Language[Settings.Language].SETTINGS.LatestVersion .. Settings.LateVersion, tonumber(Settings.LateVersion) > tonumber(Settings.Version) and COLOR_ROYAL_BLUE or COLOR_SUBFONT)
+					Font.print(FONT16, 225, y - 44, Language[Settings.Language].SETTINGS.LatestVersion .. tostring(Settings.LateVersion), CompareSemver(Settings.LateVersion, Settings.Version) > 0 and COLOR_ROYAL_BLUE or COLOR_SUBFONT)
 				elseif task == "SaveDataPath" then
 					Font.print(FONT16, 225, y - 44, Settings.SaveDataPath, COLOR_SUBFONT)
 				elseif task == "AnimatedGif" then
 					Font.print(FONT16, 225, y - 44, Language[Settings.Language].YORN[Settings.AnimatedGif], COLOR_SUBFONT)
 				elseif task == "LoadSummary" then
 					Font.print(FONT16, 225, y - 44, Language[Settings.Language].YORN[Settings.LoadSummary], COLOR_SUBFONT)
+				elseif task == "WebtoonScroll" then
+					Font.print(FONT16, 225, y - 44, Language[Settings.Language].YORN[Settings.WebtoonScroll], COLOR_ROYAL_BLUE)
+				elseif task == "DoublePage" then
+					Font.print(FONT16, 225, y - 44, Language[Settings.Language].YORN[Settings.DoublePage], COLOR_ROYAL_BLUE)
+				elseif task == "ReaderFilter" then
+					Font.print(FONT16, 225, y - 44, tostring(Settings.ReaderFilter), COLOR_SUBFONT)
+				elseif task == "ShowStatusBar" then
+					Font.print(FONT16, 225, y - 44, Language[Settings.Language].YORN[Settings.ShowStatusBar], COLOR_ROYAL_BLUE)
+				elseif task == "MigrateFromNoboru" then
+					Font.print(FONT16, 225, y - 44, Storage.hasLegacyNoboruData() and "Legacy ux0:data/noboru/ detected (Press X to copy)" or "No legacy ux0:data/noboru/ found", COLOR_SUBFONT)
+				elseif task == "ParserRepoURL" then
+					Font.print(FONT16, 225, y - 44, tostring(Settings.ParserRepoURL or ""), COLOR_SUBFONT)
+				elseif task == "ServerType" then
+					Font.print(FONT16, 225, y - 44, tostring(Settings.ServerType or "None"), COLOR_ROYAL_BLUE)
+				elseif task == "ServerURL" then
+					Font.print(FONT16, 225, y - 44, tostring(Settings.ServerURL or ""), COLOR_SUBFONT)
+				elseif task == "ServerAuth" then
+					Font.print(FONT16, 225, y - 44, (Settings.ServerAuth and Settings.ServerAuth ~= "") and "********" or "(none)", COLOR_SUBFONT)
 				end
 			end
 			y = y + 75
@@ -1155,6 +1172,11 @@ function Catalogs.setStatus(newStatus)
 	status = newStatus
 	chaptersFolderSize = nil
 	cacheFolderSize = nil
+	sizeScanCo = nil
+	lastLibraryVersion = -1
+	if newStatus == "IMPORT" and Import and Import.refresh then
+		Import.refresh()
+	end
 	sure_clear_library = 0
 	sure_clear_chapters = 0
 	sure_clear_cache = 0
