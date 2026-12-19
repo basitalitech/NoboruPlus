@@ -13,6 +13,8 @@ local trash = {}
 local uniques = {}
 
 local doesFileExist = System.doesFileExist
+local deleteFile = System.deleteFile
+local renameFile = System.rename
 
 ---Updates ParserManager functions
 function ParserManager.update()
@@ -447,12 +449,12 @@ function ParserManager.updateParserList(Table, Insert)
 					local suc, err = pcall(dofile, tmpAbs)
 					if suc then
 						if doesFileExist(finalAbs) then
-							System.deleteFile(finalAbs)
+							deleteFile(finalAbs)
 						end
-						System.rename(tmpAbs, finalAbs)
+						renameFile(tmpAbs, finalAbs)
 						updatedCount = updatedCount + 1
 					else
-						System.deleteFile(tmpAbs)
+						deleteFile(tmpAbs)
 						failedCount = failedCount + 1
 						Console.error("Skipped broken parser " .. entry.name .. ": " .. tostring(err))
 					end

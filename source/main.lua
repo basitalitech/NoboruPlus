@@ -11,6 +11,7 @@ Graphics.termBlend()
 local doesDirExist = System.doesDirExist
 local listDirectory = System.listDirectory
 local createDirectory = System.createDirectory
+local deleteFile = System.deleteFile
 loadlib("utils")
 loadlib("json")
 loadlib("globals")
@@ -60,7 +61,6 @@ System = {
 	extractFromZipAsync = System.extractFromZipAsync
 }
 
-local deleteFile = System.deleteFile
 if doesDirExist("ux0:data/noboruplus/temp") then
 	local tmpFiles = listDirectory("ux0:data/noboruplus/temp") or {}
 	for i = 1, #tmpFiles do

@@ -1,5 +1,8 @@
 Reader = {}
 
+local getTime = System.getTime
+local getBatteryPercentage = System.getBatteryPercentage
+
 local CreatePoint = CreatePoint
 
 local allPages = {
@@ -1521,9 +1524,9 @@ function Reader.draw()
 			if readDirection == "LEFT" then
 				Counter = (allPages.Count - allPages.Page + 1) .. "/" .. allPages.Count
 			end
-			if Settings.ShowStatusBar and System.getTime then
-				local hh, mm = System.getTime()
-				local bat = System.getBatteryPercentage and (System.getBatteryPercentage() .. "%") or ""
+			if Settings.ShowStatusBar and getTime then
+				local hh, mm = getTime()
+				local bat = getBatteryPercentage and (getBatteryPercentage() .. "%") or ""
 				Counter = string.format("%02d:%02d  %s  %s", hh or 0, mm or 0, bat, Counter)
 			end
 			local Width = Font.getTextWidth(FONT16, Counter) + 20

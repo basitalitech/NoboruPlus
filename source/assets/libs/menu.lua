@@ -1,5 +1,8 @@
 Menu = {}
 
+local getTime = System.getTime
+local getBatteryPercentage = System.getBatteryPercentage
+
 local logoSmall = Image:new(Graphics.loadImage("app0:assets/images/logo-small.png"))
 
 StarIcon = Image:new(Graphics.loadImage("app0:assets/icons/star.png"))
@@ -143,9 +146,9 @@ function Menu.draw()
 	Font.print(FONT16, (1 - buttonsAlpha["DOWNLOAD"]) * 5 + 52, 428, Language[Settings.Language].APP.DOWNLOAD, Color.new(255, 255, 255, 128 + 127 * (1 - buttonsAlpha["DOWNLOAD"])))
 	Graphics.drawImage((1 - buttonsAlpha["SETTINGS"]) * 5 + 14, 476, OptionsIcon.e, COLOR_GRADIENT(COLOR_WHITE, Color.new(255, 255, 255, 128), buttonsAlpha["SETTINGS"]))
 	Font.print(FONT16, (1 - buttonsAlpha["SETTINGS"]) * 5 + 52, 478, Language[Settings.Language].APP.SETTINGS, Color.new(255, 255, 255, 128 + 127 * (1 - buttonsAlpha["SETTINGS"])))
-	if Settings.ShowStatusBar and System.getTime then
-		local hh, mm = System.getTime()
-		local bat = System.getBatteryPercentage and (System.getBatteryPercentage() .. "%") or ""
+	if Settings.ShowStatusBar and getTime then
+		local hh, mm = getTime()
+		local bat = getBatteryPercentage and (getBatteryPercentage() .. "%") or ""
 		local statusStr = string.format("%02d:%02d  %s", hh or 0, mm or 0, bat)
 		Font.print(FONT16, 14, 310, statusStr, Color.new(180, 180, 190, 200))
 	end
