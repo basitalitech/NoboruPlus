@@ -331,6 +331,17 @@ Language = {
 			DownloadImageToMemory = "Download image",
 			AnimatedGif = "Animate gif (Experimental)",
 			LoadSummary = "Show summary of a manga",
+			WebtoonScroll = "Continuous webtoon scrolling",
+			DoublePage = "Double-page spread mode",
+			DoublePageCoverSolo = "Show cover page solo in double-page mode",
+			SplitWideSpreads = "Auto-split wide spreads",
+			ReaderFilter = "Visual comfort filter",
+			ShowStatusBar = "Show clock & battery status bar",
+			ParserRepoURL = "Parser repository / manifest URL",
+			ServerType = "Self-hosted server type",
+			ServerURL = "Self-hosted server URL",
+			ServerAuth = "Server authentication",
+			MigrateFromNoboru = "Migrate data from original Noboru",
 		},
 		SETTINGS_DESCRIPTION = {
 			Library = "Settings related to manga tracking",
@@ -350,16 +361,23 @@ Language = {
 		},
 		EXTRA = {
 			["DownloadAll"] = "Download all chapters",
+			["DownloadUnread"] = "Download unread chapters",
+			["MarkAllRead"] = "Mark all chapters as read",
 			["RemoveAll"] = "Remove all chapters",
 			["CancelAll"] = "Cancel downloading chapters",
 			["ClearBookmarks"] = "Clear bookmarks",
-			["OpenMangaInBrowser"] = "Open manga in browser"
+			["OpenMangaInBrowser"] = "Open manga in browser",
+			["WebtoonScroll"] = "Continuous webtoon scrolling",
+			["DoublePage"] = "Double-page spread mode",
+			["SplitWideSpreads"] = "Auto-split wide spreads"
 		},
 		THEME = {
 			Dark = "Dark",
 			Light = "Light",
 			Blue = "Blue",
-			Crimson = "Crimson"
+			Crimson = "Crimson",
+			OLED = "OLED True Black",
+			Sepia = "Sepia"
 		},
 		NSFW = {
 			[true] = "Show",
@@ -398,6 +416,7 @@ Language = {
 			LOADING_SEGMENT = "Loading segment",
 			Horizontal = "Horizontal",
 			Vertical = "Vertical",
+			Vertical270 = "Vertical (270°)",
 			Smart = "Smart",
 			Height = "Height",
 			Width = "Width",
@@ -472,6 +491,28 @@ Language = {
 			GOBACK = "Go back",
 			FILE = "File",
 			UNSUPFILE = "Unsupported file"
+		},
+		CONFIRM = {
+			CONFIRM = "Confirm",
+			CANCEL = "Cancel",
+			CLEAR_LIBRARY_TITLE = "Clear Library?",
+			CLEAR_LIBRARY_MSG = "Remove all followed manga from your library? Downloaded chapters are kept.",
+			CLEAR_CACHE_TITLE = "Clear Non-Followed Cache?",
+			CLEAR_CACHE_MSG = "Remove cached metadata and covers for manga not in your library?",
+			CLEAR_ALL_CACHE_TITLE = "Clear All Cache?",
+			CLEAR_ALL_CACHE_MSG = "Remove all cached covers, metadata, and reading bookmarks?",
+			CLEAR_CHAPTERS_TITLE = "Clear All Saved Chapters?",
+			CLEAR_CHAPTERS_MSG = "Delete all downloaded and imported chapters from ux0: and uma0:?",
+			RESET_SETTINGS_TITLE = "Reset All Settings?",
+			RESET_SETTINGS_MSG = "Restore settings to defaults? Language, theme, and favourites are kept.",
+			REFRESH_CATALOGS_TITLE = "Refresh Catalogs?",
+			REFRESH_CATALOGS_MSG = "Sync parsers from the configured repository? Local parsers are preserved.",
+			DELETE_CHAPTER_TITLE = "Delete Saved Chapter?",
+			DELETE_CHAPTER_MSG = "Permanently delete this saved chapter from storage?",
+			REMOVE_ALL_CHAPTERS_TITLE = "Delete All Chapters?",
+			REMOVE_ALL_CHAPTERS_MSG = "Cancel downloads and delete all saved chapters for this manga?",
+			CLEAR_BOOKMARKS_TITLE = "Clear Bookmarks?",
+			CLEAR_BOOKMARKS_MSG = "Reset read progress for all chapters of this manga?"
 		}
 	},
 	Turkish = {
@@ -3501,6 +3542,22 @@ LanguageNames = {
 			Default = "デフォルト"
 		},
 }
+for langName, langTbl in pairs(Language) do
+	if langName ~= "English" and type(langTbl) == "table" then
+		for catName, engCat in pairs(Language.English) do
+			if type(engCat) == "table" then
+				langTbl[catName] = langTbl[catName] or {}
+				for key, val in pairs(engCat) do
+					if langTbl[catName][key] == nil then
+						langTbl[catName][key] = val
+					end
+				end
+			elseif langTbl[catName] == nil then
+				langTbl[catName] = engCat
+			end
+		end
+	end
+end
 local language_now = System.getLanguage()
 if language_now == 8 then
 	Language.Default = Language.Russian

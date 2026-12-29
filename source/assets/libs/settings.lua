@@ -34,6 +34,8 @@ Settings = {
 	LoadSummary = true,
 	WebtoonScroll = true,
 	DoublePage = false,
+	DoublePageCoverSolo = true,
+	SplitWideSpreads = false,
 	ReaderFilter = "None",
 	ShowStatusBar = true,
 	ParserRepoURL = "https://api.github.com/repos/basitalitech/NoboruPlus-parsers/contents/parsers",
@@ -183,6 +185,8 @@ local settingsListTree = {
 		"ReaderDirection",
 		"WebtoonScroll",
 		"DoublePage",
+		"DoublePageCoverSolo",
+		"SplitWideSpreads",
 		"ReaderFilter",
 		"DoubleTapReader",
 		"PressEdgesToChangePage",
@@ -331,6 +335,8 @@ function settings.load()
 		setSetting(new, "LoadSummary", { true, false })
 		setSetting(new, "WebtoonScroll", { true, false })
 		setSetting(new, "DoublePage", { true, false })
+		setSetting(new, "DoublePageCoverSolo", { true, false })
+		setSetting(new, "SplitWideSpreads", { true, false })
 		setSetting(new, "ReaderFilter", { "None", "Dim", "Sepia", "Invert" })
 		setSetting(new, "ShowStatusBar", { true, false })
 		if type(new.ParserRepoURL) == "string" and new.ParserRepoURL ~= "" then
@@ -784,6 +790,12 @@ SettingsFunctions = {
 	DoublePage = function()
 		settings.DoublePage = not settings.DoublePage
 	end,
+	DoublePageCoverSolo = function()
+		settings.DoublePageCoverSolo = not settings.DoublePageCoverSolo
+	end,
+	SplitWideSpreads = function()
+		settings.SplitWideSpreads = not settings.SplitWideSpreads
+	end,
 	ReaderFilter = function()
 		settings.ReaderFilter = table.next(settings.ReaderFilter, { "None", "Dim", "Sepia", "Invert" })
 	end,
@@ -798,7 +810,7 @@ SettingsFunctions = {
 		end
 	end,
 	ParserRepoURL = function()
-		Keyboard.show("Parser Repo / Manifest URL", settings.ParserRepoURL, 256, TYPE_LATIN, MODE_TEXT, OPT_NO_AUTOCAP)
+		Keyboard.show("Parser Repo / Manifest URL (blank = default)", settings.ParserRepoURL, 256, TYPE_LATIN, MODE_TEXT, OPT_NO_AUTOCAP)
 		while Keyboard.getState() == RUNNING do
 			Graphics.initBlend()
 			Screen.clear()
@@ -807,9 +819,12 @@ SettingsFunctions = {
 			Screen.flip()
 		end
 		if Keyboard.getState() == FINISHED then
-			local val = Keyboard.getInput()
-			if val and val:gsub("%s", "") ~= "" then
-				settings.ParserRepoURL = val:gsub("^%s+", ""):gsub("%s+$", "")
+			local val = (Keyboard.getInput() or ""):gsub("^%s+", ""):gsub("%s+$", "")
+			if val ~= "" then
+				settings.ParserRepoURL = val
+			else
+				settings.ParserRepoURL = DEFAULT_PARSER_REPO_URL or settingsDefaults.ParserRepoURL
+				Notifications.push("Parser repo URL reset to default", 2000)
 			end
 		end
 		Keyboard.clear()

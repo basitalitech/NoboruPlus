@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 1,
+  "repository": "basitalitech/NoboruPlus-parsers",
+  "parsers": [
+    {
+      "id": "MANGADEX_V5",
+      "name": "mangadex.lua",
+      "displayName": "MangaDex (v5 API)",
+      "lang": "DIF",
+      "version": 1,
+      "sha": "v1-mangadex-2026-12-19",
+      "download_url": "https://raw.githubusercontent.com/basitalitech/NoboruPlus-parsers/main/parsers/mangadex.lua"
+    }
+  ]
+}

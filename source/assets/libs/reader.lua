@@ -4,6 +4,7 @@ local getTime = System.getTime
 local getBatteryPercentage = System.getBatteryPercentage
 
 local CreatePoint = CreatePoint
+local RV = ReaderViewport
 
 local allPages = {
 	Page = 0
@@ -19,9 +20,9 @@ local TOUCH_SWIPE = 4
 local TOUCH_LOCK = 5
 local touchMode = TOUCH_IDLE
 
-local PAGE_NONE = 0
-local PAGE_LEFT = 1
-local PAGE_RIGHT = 2
+local PAGE_NONE = RV.PAGE_NONE
+local PAGE_LEFT = RV.PAGE_LEFT
+local PAGE_RIGHT = RV.PAGE_RIGHT
 local pageMode = PAGE_NONE
 
 local STATE_LOADING = 0
@@ -35,12 +36,33 @@ local touchTemp = CreatePoint(0, 0)
 
 local startPage
 
-local orientation
-local is_down
-local autozoom
+local orientation = Settings.Orientation or "Horizontal"
+local readDirection = Settings.ReaderDirection or "RIGHT"
+local is_down = (readDirection == "DOWN")
+local autozoom = Settings.ZoomReader or "Smart"
+local webtoonEnabled = Settings.WebtoonScroll ~= false
+local doublePageEnabled = Settings.DoublePage == true
+local splitWideEnabled = Settings.SplitWideSpreads == true
+
+local vp = RV.create(orientation, readDirection)
+
+-- Frame delta-time tracking for FPS-independent physics & easing
+local frameTimer = Timer.new()
+local lastDt = 1 / 60
+
+-- Continuous Webtoon strip state
+local stripPos = 0
+local stripVel = 0
+local stripZoom = 1
+local stripPanCross = 0
+local stripTotalH = 0
+local stripBoundaryPull = 0
+local stripGestureZoom = false
+
+-- Double-page spread viewport state
+local spreadState = nil
 
 local hideCounterTimer = Timer.new()
-
 local doubleClickTimer = Timer.new()
 local lastClickPoint = {x = -100, y = -100}
 local gestureZoom = false
@@ -54,7 +76,14 @@ local CursorIndex = -1
 local CursorFade = 0
 local CursorPoint = CreatePoint(0, 0)
 local CursorDestination = CreatePoint(0, 0)
-local CursorPlaces = {CreatePoint(32 + 12, 40), CreatePoint(960 - 88 - 88 + 32 + 12, 40), CreatePoint(960 - 32 - 12, 40), CreatePoint(32 + 12, 544 - 40), CreatePoint(0, 0), CreatePoint(960 - 32 - 12, 544 - 40)}
+local CursorPlaces = {
+	CreatePoint(32 + 12, 40),
+	CreatePoint(960 - 88 - 88 + 32 + 12, 40),
+	CreatePoint(960 - 32 - 12, 40),
+	CreatePoint(32 + 12, 544 - 40),
+	CreatePoint(0, 0),
+	CreatePoint(960 - 32 - 12, 544 - 40)
+}
 
 local mangaNameTickerTimer = Timer.new()
 local chapterNameTickerTimer = Timer.new()
@@ -62,114 +91,93 @@ local chapterNameTickerTimer = Timer.new()
 local leftArrowIcon = Image:new(Graphics.loadImage("app0:assets/icons/left.png"))
 local rightArrowIcon = Image:new(Graphics.loadImage("app0:assets/icons/right.png"))
 
-local readDirection = Settings.ReaderDirection
-
-local function isVerticalOrientation(ori)
-	return ori == "Vertical" or ori == "Vertical270"
-end
-
-local function getVerticalAngle(ori)
-	return ori == "Vertical270" and (-math.pi / 2) or (math.pi / 2)
-end
-
-local function gesture_touch_input(touch, oldtouch, page)
-	if Settings.DoubleTapReader then
-		if not page or not page.Zoom then
-			return
-		end
-		if touch.x == nil and oldtouch.x ~= nil and (not ContextMenu or (oldtouch.y >= 80 and oldtouch.y <= 544 - 80)) and not gestureZoom and touchMode == TOUCH_READ then
-			gestureZoom = false
-			local update_last = true
-			if Timer.getTime(doubleClickTimer) < 300 then
-				local len = math.sqrt((lastClickPoint.x - oldtouch.x) * (lastClickPoint.x - oldtouch.x) + (lastClickPoint.y - oldtouch.y) * (lastClickPoint.y - oldtouch.y))
-				if len < 80 then
-					toggleContextMenu = false
-					local effMax = math.max(maxZoom, (page.min_Zoom or 1) * 2.5)
-					local midZoom = page.min_Zoom + (effMax - page.min_Zoom) * 0.5
-					if page.Zoom >= midZoom - 0.05 then
-						gestureZoom = {
-							Zoom = page.start_Zoom or page.min_Zoom,
-							x = 480,
-							y = 272
-						}
-					else
-						gestureZoom = {
-							Zoom = math.max(page.min_Zoom, midZoom),
-							x = oldtouch.x,
-							y = oldtouch.y
-						}
-					end
-					touchMode = TOUCH_LOCK
-					update_last = false
-					lastClickPoint = {x = -100, y = -100}
-				end
-			end
-			Timer.reset(doubleClickTimer)
-			if update_last then
-				lastClickPoint = {x = oldtouch.x, y = oldtouch.y}
-			end
-		end
-	end
-end
-
-local function gesture_touch_update()
-	if Settings.DoubleTapReader then
-		local curPage = allPages[allPages.Page]
-		if gestureZoom and curPage and curPage.Zoom and currentState == STATE_READING then
-			local stop = false
-			local old_Zoom = curPage.Zoom
-			if math.abs((curPage.Zoom - gestureZoom.Zoom) / 4) < 0.01 then
-				curPage.Zoom = gestureZoom.Zoom
-				stop = true
-			else
-				curPage.Zoom = (curPage.Zoom + (gestureZoom.Zoom - curPage.Zoom) / 4)
-			end
-			curPage.y = 272 + ((curPage.y - 272) / old_Zoom) * curPage.Zoom
-			curPage.x = 480 + ((curPage.x - 480) / old_Zoom) * curPage.Zoom
-			local n = curPage.Zoom / old_Zoom
-			curPage.y = curPage.y - (gestureZoom.y - 272) * (n - 1)
-			curPage.x = curPage.x - (gestureZoom.x - 480) * (n - 1)
-			if stop then
-				gestureZoom = false
-				if touchMode == TOUCH_LOCK then
-					touchMode = TOUCH_IDLE
-				end
-			end
-		elseif gestureZoom then
-			gestureZoom = false
-		end
-		if Timer.getTime(doubleClickTimer) > 300 then
-			lastClickPoint = {x = -100, y = -100}
-		end
-	end
-end
-
-local function gesture_edge_change_page()
-end
-
 local Chapters = {}
 local currentChapterNumber = 1
+local zipTempSeq = 0
+local buttonTimer = Timer.new()
+local buttonTimeSpace = 800
+local counterShift = 0
+
+--------------------------------------------------------------------------------
+-- Mode Predicates & Helpers
+--------------------------------------------------------------------------------
+
+local function isContinuousWebtoon()
+	return readDirection == "DOWN" and webtoonEnabled == true
+end
+
+local function isDoublePageMode()
+	return orientation == "Horizontal" and not isContinuousWebtoon() and doublePageEnabled == true
+end
+
+local function isAutoSplitActive(page)
+	if isContinuousWebtoon() or isDoublePageMode() or not splitWideEnabled then
+		return false
+	end
+	if not page or not page.Image or page.Image.Parts then
+		return false
+	end
+	return RV.Spread.isWidePage(page.Image.Width, page.Image.Height)
+end
+
+local function getEffectiveDims(page)
+	if not page or not page.Image then
+		return 0, 0
+	end
+	if isAutoSplitActive(page) then
+		return math.floor(page.Image.Width / 2), page.Image.Height
+	end
+	return page.Image.Width, page.Image.Height
+end
+
+local function getActiveSpread(idx)
+	if not isDoublePageMode() then
+		return nil
+	end
+	return RV.Spread.getSpreadForIndex(allPages, allPages.Count, idx or allPages.Page, readDirection, Settings.DoublePageCoverSolo ~= false)
+end
 
 local function updateMeasurements()
 	for i = 1, #allPages do
 		allPages[i].Zoom = nil
+		allPages[i].stripMeasured = nil
+	end
+	spreadState = nil
+	stripZoom = 1
+	stripPanCross = 0
+	stripVel = 0
+	stripBoundaryPull = 0
+	stripGestureZoom = false
+	if isContinuousWebtoon() and allPages.Count and allPages.Count > 0 then
+		stripTotalH = RV.Webtoon.recomputeStrip(allPages, allPages.Count, vp.viewW, vp.viewH, nil)
+		local p = allPages[math.max(1, math.min(allPages.Page or 1, allPages.Count))]
+		if p and p.stripTop then
+			stripPos = p.stripTop + math.min((p.stripH or vp.viewH) / 2, vp.viewH / 2)
+		end
 	end
 end
 
-local function scale(dZoom, Page)
-	if not dZoom or dZoom ~= dZoom or dZoom <= 0 or dZoom == math.huge or math.abs(1 - dZoom) < 0.005 or not Page or not Page.Zoom then
+local function getActiveZoomTarget()
+	if isDoublePageMode() and spreadState and spreadState.Zoom then
+		return spreadState
+	end
+	return allPages[allPages.Page]
+end
+
+local function scaleTarget(dZoom, target)
+	if not dZoom or dZoom ~= dZoom or dZoom <= 0 or dZoom == math.huge or math.abs(1 - dZoom) < 0.005 or not target or not target.Zoom then
 		return
 	end
-	local oldZoom = Page.Zoom
-	local effMax = math.max(maxZoom, (Page.min_Zoom or 1) * 3)
-	Page.Zoom = Page.Zoom * dZoom
-	if Page.Zoom < Page.min_Zoom then
-		Page.Zoom = Page.min_Zoom
-	elseif Page.Zoom > effMax then
-		Page.Zoom = effMax
+	local oldZoom = target.Zoom
+	local effMax = math.max(maxZoom, (target.min_Zoom or 1) * 3)
+	target.Zoom = target.Zoom * dZoom
+	if target.Zoom < target.min_Zoom then
+		target.Zoom = target.min_Zoom
+	elseif target.Zoom > effMax then
+		target.Zoom = effMax
 	end
-	Page.y = 272 + ((Page.y - 272) / oldZoom) * Page.Zoom
-	Page.x = 480 + ((Page.x - 480) / oldZoom) * Page.Zoom
+	target.y = 272 + ((target.y - 272) / oldZoom) * target.Zoom
+	target.x = 480 + ((target.x - 480) / oldZoom) * target.Zoom
 end
 
 local function deletePageImage(page)
@@ -206,8 +214,6 @@ local function deletePageImage(page)
 	end
 	p._loadAttempted = nil
 end
-
-local zipTempSeq = 0
 
 local function loadPageImage(page, isPreload)
 	local PageTable = allPages[page]
@@ -280,6 +286,10 @@ local function resetPageEntry(i)
 	local OldLink = entry.Link
 	local OldPath = entry.Path
 	local OldExtr = entry.Extract
+	local OldTop = entry.stripTop
+	local OldH = entry.stripH
+	local OldMeasured = entry.stripMeasured
+	local OldBaseZoom = entry.stripBaseZoom
 	for k, _ in pairs(entry) do
 		entry[k] = nil
 	end
@@ -287,30 +297,54 @@ local function resetPageEntry(i)
 	entry.Link = OldLink
 	entry.Path = OldPath
 	entry.Extract = OldExtr
+	entry.stripTop = OldTop
+	entry.stripH = OldH
+	entry.stripMeasured = OldMeasured
+	entry.stripBaseZoom = OldBaseZoom
 	entry.x = 0
 	entry.y = 0
 end
 
+local function evictOutsideWindow(minKeep, maxKeep)
+	for i = 1, #allPages do
+		if i < minKeep or i > maxKeep then
+			if allPages[i] and (allPages[i].Image or allPages[i]._loadAttempted) then
+				deletePageImage(i)
+				resetPageEntry(i)
+			end
+		end
+	end
+end
+
 ---@param page integer
-local function changePage(page)
+local function changePage(page, enterSubHalf)
 	if not allPages[page] then
 		return false
 	end
 	allPages.PrevPage = allPages.Page
 	allPages.Page = page
 	gestureZoom = false
+	spreadState = nil
 	if allPages[allPages.Page].Link == "LoadNext" or allPages[allPages.Page].Link == "LoadPrev" then
 		return true
 	end
+	if enterSubHalf then
+		allPages[page].subHalf = enterSubHalf
+		allPages[page].Zoom = nil
+	else
+		allPages[page].subHalf = nil
+	end
 	loadPageImage(page, false)
-	-- Keep sliding ring buffer [page - 1, page, page + 1, page + 2] within VRAM; evict outside
-	for i = 1, #allPages do
-		if math.abs(i - page) > 2 then
-			if allPages[i] and (allPages[i].Image or allPages[i]._loadAttempted) then
-				deletePageImage(i)
-				resetPageEntry(i)
-			end
+	if isDoublePageMode() then
+		local sp = getActiveSpread(page)
+		if sp and sp.isPair and sp.secondaryIdx then
+			loadPageImage(sp.secondaryIdx, false)
 		end
+		local freeMem = Graphics.getFreeMemory and Graphics.getFreeMemory() or (40 * 1024 * 1024)
+		local margin = (freeMem > 24 * 1024 * 1024) and 3 or 2
+		evictOutsideWindow(page - margin, page + margin)
+	else
+		evictOutsideWindow(page - 2, page + 2)
 	end
 	return true
 end
@@ -320,6 +354,20 @@ local function jumpToPage(targetPage)
 		return
 	end
 	targetPage = math.max(1, math.min(targetPage, allPages.Count))
+	if isContinuousWebtoon() then
+		stripVel = 0
+		stripBoundaryPull = 0
+		stripTotalH = RV.Webtoon.recomputeStrip(allPages, allPages.Count, vp.viewW, vp.viewH, nil)
+		local p = allPages[targetPage]
+		if p and p.stripTop then
+			stripPos = p.stripTop + math.min((p.stripH or vp.viewH) / 2, vp.viewH / 2)
+		end
+		allPages.PrevPage = allPages.Page
+		allPages.Page = targetPage
+		loadPageImage(targetPage, false)
+		evictOutsideWindow(targetPage - 1, targetPage + 2)
+		return
+	end
 	if targetPage == allPages.Page then
 		return
 	end
@@ -330,134 +378,225 @@ local function jumpToPage(targetPage)
 end
 
 local function changeOrientation()
-	orientation = table.next(orientation, {"Horizontal", "Vertical"})
+	orientation = table.next(orientation, {"Horizontal", "Vertical", "Vertical270"})
+	vp = RV.create(orientation, readDirection)
 	updateMeasurements()
 end
 
-local buttonTimer = Timer.new()
-local buttonTimeSpace = 800
+--------------------------------------------------------------------------------
+-- Unified Page Turn (Supports Single, Double-Page Spread, and Auto-Split)
+--------------------------------------------------------------------------------
 
----@param direction string | '"LEFT"' | '"RIGHT"'
----Turns the page according to the `direction`
-local function swipe(direction)
-	if orientation == "Horizontal" then
-		if direction == "LEFT" then
-			if is_down then
-				if allPages.Page ~= #allPages and changePage(allPages.Page + 1) then
-					currentPageOffset.y = 544 + currentPageOffset.y
-					local page = allPages[allPages.Page - 1]
-					if page and page.Zoom then
-						if page.Zoom * page.Height >= 544 then
-							page.y = -page.Height * page.Zoom / 2
-						else
-							page.y = -272
-						end
-					end
-				end
-			else
-				if allPages.Page ~= #allPages and changePage(allPages.Page + 1) then
-					currentPageOffset.x = 960 + currentPageOffset.x
-					local page = allPages[allPages.Page - 1]
-					if page and page.Zoom then
-						if page.Zoom * page.Width >= 960 then
-							page.x = -page.Width * page.Zoom / 2
-						else
-							page.x = -480
-						end
-					end
-				end
-			end
-		elseif direction == "RIGHT" then
-			if is_down then
-				if allPages[allPages.Page - 1] and changePage(allPages.Page - 1) then
-					currentPageOffset.y = -544 + currentPageOffset.y
-					local page = allPages[allPages.Page + 1]
-					if page and page.Zoom then
-						if page.Zoom * page.Height >= 544 then
-							page.y = 544 + page.Height * page.Zoom / 2
-						else
-							page.y = 544 + 272
-						end
-					end
-				end
-			else
-				if allPages[allPages.Page - 1] and changePage(allPages.Page - 1) then
-					currentPageOffset.x = -960 + currentPageOffset.x
-					local page = allPages[allPages.Page + 1]
-					if page and page.Zoom then
-						if page.Zoom * page.Width >= 960 then
-							page.x = 960 + page.Width * page.Zoom / 2
-						else
-							page.x = 960 + 480
-						end
-					end
-				end
-			end
+---Steps page index by delta (+1 = higher allPages index, -1 = lower allPages index)
+local function stepIndex(delta)
+	if delta == 0 then
+		return
+	end
+
+	-- Continuous webtoon mode: jump smoothly by ~85% of viewport height
+	if isContinuousWebtoon() then
+		local stepDist = (vp.viewH * 0.85) / math.max(1, stripZoom)
+		stripPos = stripPos + delta * stepDist
+		stripVel = 0
+		return
+	end
+
+	-- Auto-split wide spreads: advance subHalf 1 <-> 2 before changing page
+	local curPage = allPages[allPages.Page]
+	if isAutoSplitActive(curPage) then
+		local readingForward = (readDirection == "LEFT") and (delta < 0) or (delta > 0)
+		local curHalf = curPage.subHalf or 1
+		if readingForward and curHalf == 1 then
+			curPage.subHalf = 2
+			curPage.Zoom = nil
+			velX, velY = 0, 0
+			return
+		elseif not readingForward and curHalf == 2 then
+			curPage.subHalf = 1
+			curPage.Zoom = nil
+			velX, velY = 0, 0
+			return
 		end
-	elseif orientation == "Vertical" then
-		if direction == "LEFT" then
-			if is_down then
-				if allPages.Page ~= #allPages and changePage(allPages.Page + 1) then
-					currentPageOffset.x = -960 + currentPageOffset.x
-					local page = allPages[allPages.Page - 1]
-					if page and page.Zoom then
-						if page.Zoom * page.Height >= 960 then
-							page.x = 960 + page.Height * page.Zoom / 2
-						else
-							page.x = 960 + 480
-						end
-					end
-				end
+	end
+
+	local targetIdx
+	if isDoublePageMode() then
+		local sp = getActiveSpread(allPages.Page)
+		if sp then
+			targetIdx = (delta > 0) and sp.stepPlusIdx or sp.stepMinusIdx
+		else
+			targetIdx = allPages.Page + delta
+		end
+	else
+		targetIdx = allPages.Page + delta
+	end
+
+	if not allPages[targetIdx] then
+		return
+	end
+
+	local prevIdx = allPages.Page
+	local readingBackward = (readDirection == "LEFT") and (delta > 0) or (delta < 0)
+	local enterHalf = readingBackward and 2 or 1
+
+	if changePage(targetIdx, enterHalf) then
+		local shift = delta * vp.pageStepSign * vp.pageStepSize
+		currentPageOffset[vp.pageAxis] = currentPageOffset[vp.pageAxis] + shift
+		local departing = allPages[prevIdx]
+		if departing and departing.Zoom and not isDoublePageMode() then
+			local effW, effH = getEffectiveDims(departing)
+			local scrW, scrH = vp:screenSize(effW, effH, departing.Zoom)
+			local len = (vp.pageAxis == "x") and scrW or scrH
+			local view = vp.pageStepSize
+			local halfLen = (len >= view) and (len / 2) or (view / 2)
+			if (delta * vp.pageStepSign) > 0 then
+				departing[vp.pageAxis] = -halfLen
 			else
-				if allPages.Page ~= #allPages and changePage(allPages.Page + 1) then
-					currentPageOffset.y = 544 + currentPageOffset.y
-					local page = allPages[allPages.Page - 1]
-					if page and page.Zoom then
-						if page.Zoom * page.Width >= 544 then
-							page.y = -page.Width * page.Zoom / 2
-						else
-							page.y = -272
-						end
-					end
-				end
-			end
-		elseif direction == "RIGHT" then
-			if is_down then
-				if allPages[allPages.Page - 1] and changePage(allPages.Page - 1) then
-					currentPageOffset.x = 960 + currentPageOffset.x
-					local page = allPages[allPages.Page + 1]
-					if page and page.Zoom then
-						if page.Zoom * page.Height >= 960 then
-							page.x = -page.Height * page.Zoom / 2
-						else
-							page.x = -480
-						end
-					end
-				end
-			else
-				if allPages[allPages.Page - 1] and changePage(allPages.Page - 1) then
-					currentPageOffset.y = -544 + currentPageOffset.y
-					local page = allPages[allPages.Page + 1]
-					if page and page.Zoom then
-						if page.Zoom * page.Width >= 544 then
-							page.y = 544 + page.Width * page.Zoom / 2
-						else
-							page.y = 544 + 272
-						end
-					end
-				end
+				departing[vp.pageAxis] = view + halfLen
 			end
 		end
 	end
 end
 
-local function exit()
+local function swipe(direction)
+	if direction == "LEFT" then
+		stepIndex(1)
+	elseif direction == "RIGHT" then
+		stepIndex(-1)
+	end
+end
+
+--------------------------------------------------------------------------------
+-- Double-Tap Gesture Zoom (Single, Double-Page, and Webtoon)
+--------------------------------------------------------------------------------
+
+local function gesture_touch_input(touch, oldtouch)
+	if not Settings.DoubleTapReader then
+		return
+	end
+	if touch.x == nil and oldtouch.x ~= nil and (not ContextMenu or (oldtouch.y >= 80 and oldtouch.y <= 544 - 80)) and not gestureZoom and not stripGestureZoom and touchMode == TOUCH_READ then
+		local update_last = true
+		if Timer.getTime(doubleClickTimer) < 300 then
+			local dx = lastClickPoint.x - oldtouch.x
+			local dy = lastClickPoint.y - oldtouch.y
+			if math.sqrt(dx * dx + dy * dy) < 80 then
+				toggleContextMenu = false
+				if isContinuousWebtoon() then
+					if stripZoom >= 1.35 then
+						stripGestureZoom = { Zoom = 1.0, panCross = 0 }
+					else
+						local tapCross = (oldtouch.x - 480) * vp.uX + (oldtouch.y - 272) * vp.uY
+						stripGestureZoom = { Zoom = 1.8, panCross = -tapCross * 0.8 }
+					end
+					touchMode = TOUCH_LOCK
+					update_last = false
+					lastClickPoint = {x = -100, y = -100}
+				else
+					local target = getActiveZoomTarget()
+					if target and target.Zoom then
+						local effMax = math.max(maxZoom, (target.min_Zoom or 1) * 2.5)
+						local midZoom = target.min_Zoom + (effMax - target.min_Zoom) * 0.5
+						if target.Zoom >= midZoom - 0.05 then
+							gestureZoom = {
+								Zoom = target.start_Zoom or target.min_Zoom,
+								x = 480,
+								y = 272
+							}
+						else
+							gestureZoom = {
+								Zoom = math.max(target.min_Zoom, midZoom),
+								x = oldtouch.x,
+								y = oldtouch.y
+							}
+						end
+						touchMode = TOUCH_LOCK
+						update_last = false
+						lastClickPoint = {x = -100, y = -100}
+					end
+				end
+			end
+		end
+		Timer.reset(doubleClickTimer)
+		if update_last then
+			lastClickPoint = {x = oldtouch.x, y = oldtouch.y}
+		end
+	end
+end
+
+local function gesture_touch_update(dt)
+	if not Settings.DoubleTapReader then
+		return
+	end
+	if stripGestureZoom and isContinuousWebtoon() and currentState == STATE_READING then
+		stripZoom = RV.approach(stripZoom, stripGestureZoom.Zoom, 0.25, dt)
+		stripPanCross = RV.approach(stripPanCross, stripGestureZoom.panCross, 0.25, dt)
+		if math.abs(stripZoom - stripGestureZoom.Zoom) < 0.01 then
+			stripZoom = stripGestureZoom.Zoom
+			stripPanCross = stripGestureZoom.panCross
+			stripGestureZoom = false
+			if touchMode == TOUCH_LOCK then
+				touchMode = TOUCH_IDLE
+			end
+		end
+	elseif stripGestureZoom then
+		stripGestureZoom = false
+	end
+
+	local target = getActiveZoomTarget()
+	if gestureZoom and target and target.Zoom and currentState == STATE_READING then
+		local stop = false
+		local old_Zoom = target.Zoom
+		local nextZoom = RV.approach(target.Zoom, gestureZoom.Zoom, 0.25, dt)
+		if math.abs(nextZoom - gestureZoom.Zoom) < 0.01 then
+			target.Zoom = gestureZoom.Zoom
+			stop = true
+		else
+			target.Zoom = nextZoom
+		end
+		target.y = 272 + ((target.y - 272) / old_Zoom) * target.Zoom
+		target.x = 480 + ((target.x - 480) / old_Zoom) * target.Zoom
+		local n = target.Zoom / old_Zoom
+		target.y = target.y - (gestureZoom.y - 272) * (n - 1)
+		target.x = target.x - (gestureZoom.x - 480) * (n - 1)
+		if stop then
+			gestureZoom = false
+			if touchMode == TOUCH_LOCK then
+				touchMode = TOUCH_IDLE
+			end
+		end
+	elseif gestureZoom then
+		gestureZoom = false
+	end
+	if Timer.getTime(doubleClickTimer) > 300 then
+		lastClickPoint = {x = -100, y = -100}
+	end
+end
+
+local function saveBookmarkAndExit()
+	if allPages.Page and allPages.Count and allPages.Count > 0 then
+		local clampedPage = math.max(1, math.min(allPages.Page, allPages.Count))
+		local bookmark
+		if readDirection == "LEFT" then
+			bookmark = allPages.Count - clampedPage + 1
+		else
+			bookmark = clampedPage
+		end
+		if allPages.Count == 1 or bookmark >= allPages.Count then
+			bookmark = true
+		elseif bookmark <= 1 then
+			bookmark = nil
+		end
+		if Chapters[currentChapterNumber] and Cache.isCached(Chapters[currentChapterNumber].Manga) then
+			Cache.setBookmark(Chapters[currentChapterNumber], bookmark)
+		end
+	end
 	for i = 1, #allPages do
 		deletePageImage(i)
 	end
 	allPages = {
 		Page = 0
 	}
+	spreadState = nil
 	ParserManager.remove((((Chapters or {})[currentChapterNumber or 0] or {}).Pages) or 0)
 	collectgarbage("collect")
 	AppMode = MENU
@@ -466,28 +605,18 @@ local function exit()
 	toggleContextMenu = false
 end
 
+--------------------------------------------------------------------------------
+-- Input Handling
+--------------------------------------------------------------------------------
+
 function Reader.input(oldPad, pad, oldTouch, touch, oldTouch2, touch2)
+	local dtScale = lastDt * 60
+
 	if (Controls.check(pad, SCE_CTRL_CIRCLE) and not Controls.check(oldPad, SCE_CTRL_CIRCLE)) or (ContextMenu and touch.x and touch.x < 88 and touch.y < 80 * MenuFade and not oldTouch.x) then
-		if allPages.Page and allPages.Count and allPages.Count > 0 then
-			local clampedPage = math.max(1, math.min(allPages.Page, allPages.Count))
-			local bookmark
-			if readDirection == "LEFT" then
-				bookmark = allPages.Count - clampedPage + 1
-			else
-				bookmark = clampedPage
-			end
-			if allPages.Count == 1 or bookmark >= allPages.Count then
-				bookmark = true
-			elseif bookmark <= 1 then
-				bookmark = nil
-			end
-			if Chapters[currentChapterNumber] and Cache.isCached(Chapters[currentChapterNumber].Manga) then
-				Cache.setBookmark(Chapters[currentChapterNumber], bookmark)
-			end
-		end
-		exit()
+		saveBookmarkAndExit()
 		return
 	end
+
 	if currentState == STATE_READING and allPages[allPages.Page] then
 		if ContextMenu then
 			if touch.x and touch.y < 80 * MenuFade and not oldTouch.x then
@@ -499,173 +628,178 @@ function Reader.input(oldPad, pad, oldTouch, touch, oldTouch2, touch2)
 					if allPages[allPages.Page or -1] then
 						deletePageImage(allPages.Page)
 						loadPageImage(allPages.Page, false)
+						if isDoublePageMode() then
+							local sp = getActiveSpread(allPages.Page)
+							if sp and sp.secondaryIdx then
+								deletePageImage(sp.secondaryIdx)
+								loadPageImage(sp.secondaryIdx, false)
+							end
+						end
 					end
 				end
 			end
 		end
+
 		if touch.x ~= nil or pad ~= 0 then
 			Timer.reset(hideCounterTimer)
 		end
+
 		local page = allPages[allPages.Page]
-		gesture_touch_input(touch, oldTouch, allPages[allPages.Page])
-		if page.Zoom then
-			local x, y = Controls.readLeftAnalog()
-			x = x - 127
-			y = y - 127
-			if math.abs(x) > SCE_LEFT_STICK_DEADZONE then
-				page.x = page.x - SCE_LEFT_STICK_SENSITIVITY * 25 * (x - SCE_LEFT_STICK_DEADZONE * math.sign(x)) / (128 - SCE_LEFT_STICK_DEADZONE)
+		local zoomTarget = getActiveZoomTarget()
+		gesture_touch_input(touch, oldTouch)
+
+		-- Analog stick & D-pad pan / continuous webtoon scroll
+		local lx, ly = Controls.readLeftAnalog()
+		lx = lx - 127
+		ly = ly - 127
+		local panDx, panDy = 0, 0
+		if math.abs(lx) > SCE_LEFT_STICK_DEADZONE then
+			panDx = -SCE_LEFT_STICK_SENSITIVITY * 25 * dtScale * (lx - SCE_LEFT_STICK_DEADZONE * math.sign(lx)) / (128 - SCE_LEFT_STICK_DEADZONE)
+		end
+		if math.abs(ly) > SCE_LEFT_STICK_DEADZONE then
+			panDy = -SCE_LEFT_STICK_SENSITIVITY * 25 * dtScale * (ly - SCE_LEFT_STICK_DEADZONE * math.sign(ly)) / (128 - SCE_LEFT_STICK_DEADZONE)
+		end
+		if not ContextMenu and Settings.ChangingPageButtons == "LR" then
+			local dpadStep = 20 * dtScale
+			if Controls.check(pad, SCE_CTRL_UP) then
+				panDy = panDy + dpadStep
+			elseif Controls.check(pad, SCE_CTRL_DOWN) then
+				panDy = panDy - dpadStep
 			end
-			if math.abs(y) > SCE_LEFT_STICK_DEADZONE then
-				page.y = page.y - SCE_LEFT_STICK_SENSITIVITY * 25 * (y - SCE_LEFT_STICK_DEADZONE * math.sign(y)) / (128 - SCE_LEFT_STICK_DEADZONE)
-			end
-			if not ContextMenu then
-				if Settings.ChangingPageButtons == "LR" then
-					if Controls.check(pad, SCE_CTRL_UP) then
-						page.y = page.y + 20
-					elseif Controls.check(pad, SCE_CTRL_DOWN) then
-						page.y = page.y - 20
-					end
-					if Controls.check(pad, SCE_CTRL_LEFT) then
-						page.x = page.x + 20
-					elseif Controls.check(pad, SCE_CTRL_RIGHT) then
-						page.x = page.x - 20
-					end
-				end
+			if Controls.check(pad, SCE_CTRL_LEFT) then
+				panDx = panDx + dpadStep
+			elseif Controls.check(pad, SCE_CTRL_RIGHT) then
+				panDx = panDx - dpadStep
 			end
 		end
+
+		if isContinuousWebtoon() then
+			if panDx ~= 0 or panDy ~= 0 then
+				stripPos = stripPos - (panDx * vp.vX + panDy * vp.vY) / math.max(1, stripZoom)
+				stripPanCross = stripPanCross + (panDx * vp.uX + panDy * vp.uY)
+				stripVel = 0
+			end
+		elseif zoomTarget and zoomTarget.Zoom then
+			zoomTarget.x = zoomTarget.x + panDx
+			zoomTarget.y = zoomTarget.y + panDy
+		end
+
+		-- Page turns, orientation cycling, and zoom buttons / right analog
 		if math.abs(currentPageOffset.x) < 80 and math.abs(currentPageOffset.y) < 80 then
 			if not ContextMenu then
-				if not (Controls.check(pad, SCE_CTRL_RIGHTPAGE) or Controls.check(pad, SCE_CTRL_LEFTPAGE) or (Settings.ChangingPageButtons == "DPAD" and (Controls.check(pad, SCE_CTRL_DOWN) or Controls.check(pad, SCE_CTRL_UP)))) then
+				if not (Controls.check(pad, SCE_CTRL_RIGHTPAGE) or Controls.check(pad, SCE_CTRL_LEFTPAGE) or (Settings.ChangingPageButtons == "DPAD" and (Controls.check(pad, SCE_CTRL_DOWN) or Controls.check(pad, SCE_CTRL_UP) or Controls.check(pad, SCE_CTRL_LEFT) or Controls.check(pad, SCE_CTRL_RIGHT)))) then
 					buttonTimeSpace = 800
 				end
-				local right_page_button = Settings.ChangingPageButtons == "DPAD" and (orientation == "Horizontal" and (is_down and SCE_CTRL_DOWN or SCE_CTRL_RIGHT) or (orientation == "Vertical" and (is_down and SCE_CTRL_LEFT or SCE_CTRL_DOWN))) or SCE_CTRL_RIGHTPAGE
-				local left_page_button = Settings.ChangingPageButtons == "DPAD" and (orientation == "Horizontal" and (is_down and SCE_CTRL_UP or SCE_CTRL_LEFT) or (orientation == "Vertical" and (is_down and SCE_CTRL_RIGHT or SCE_CTRL_UP))) or SCE_CTRL_LEFTPAGE
-				if Controls.check(pad, right_page_button) and (buttonTimeSpace < Timer.getTime(buttonTimer) or not Controls.check(oldPad, right_page_button)) then
-					swipe("LEFT")
+				local nextIdxBtn, prevIdxBtn
+				if Settings.ChangingPageButtons == "DPAD" then
+					nextIdxBtn, prevIdxBtn = vp:getDpadPageButtons(SCE_CTRL_LEFT, SCE_CTRL_RIGHT, SCE_CTRL_UP, SCE_CTRL_DOWN)
+				else
+					nextIdxBtn, prevIdxBtn = SCE_CTRL_RIGHTPAGE, SCE_CTRL_LEFTPAGE
+				end
+				if Controls.check(pad, nextIdxBtn) and (buttonTimeSpace < Timer.getTime(buttonTimer) or not Controls.check(oldPad, nextIdxBtn)) then
+					stepIndex(1)
 					buttonTimeSpace = math.max(buttonTimeSpace / 2, 10)
 					Timer.reset(buttonTimer)
-				elseif Controls.check(pad, left_page_button) and (buttonTimeSpace < Timer.getTime(buttonTimer) or not Controls.check(oldPad, left_page_button)) then
-					swipe("RIGHT")
+				elseif Controls.check(pad, prevIdxBtn) and (buttonTimeSpace < Timer.getTime(buttonTimer) or not Controls.check(oldPad, prevIdxBtn)) then
+					stepIndex(-1)
 					buttonTimeSpace = math.max(buttonTimeSpace / 2, 10)
 					Timer.reset(buttonTimer)
 				elseif Controls.check(pad, SCE_CTRL_SELECT) and not Controls.check(oldPad, SCE_CTRL_SELECT) then
 					changeOrientation()
 				elseif Controls.check(pad, SCE_CTRL_SQUARE) then
-					scale(0.95, page)
+					local factor = 0.95 ^ dtScale
+					if isContinuousWebtoon() then
+						stripZoom = math.max(1.0, stripZoom * factor)
+					else
+						scaleTarget(factor, zoomTarget)
+					end
 				elseif Controls.check(pad, SCE_CTRL_TRIANGLE) then
-					scale(1.05, page)
+					local factor = 1.05 ^ dtScale
+					if isContinuousWebtoon() then
+						stripZoom = math.min(maxZoom, stripZoom * factor)
+					else
+						scaleTarget(factor, zoomTarget)
+					end
 				end
 			end
-			local x, y = Controls.readRightAnalog()
-			if orientation == "Horizontal" then
-				y = y - 127
-				if math.abs(y) > SCE_RIGHT_STICK_DEADZONE then
-					y = (y - SCE_RIGHT_STICK_DEADZONE * math.sign(y)) / (128 - SCE_RIGHT_STICK_DEADZONE)
-					scale(1 - SCE_RIGHT_STICK_SENSITIVITY * y * 0.05, page)
-				end
-			elseif isVerticalOrientation(orientation) then
-				x = x - 127
-				if math.abs(x) > SCE_RIGHT_STICK_DEADZONE then
-					x = (x - SCE_RIGHT_STICK_DEADZONE * math.sign(x)) / (128 - SCE_RIGHT_STICK_DEADZONE)
-					scale(1 + SCE_RIGHT_STICK_SENSITIVITY * x * 0.05, page)
+
+			local rx, ry = Controls.readRightAnalog()
+			local axisVal
+			if not vp.isVertical then
+				axisVal = -(ry - 127)
+			else
+				axisVal = (rx - 127) * vp.vSign
+			end
+			if math.abs(axisVal) > SCE_RIGHT_STICK_DEADZONE then
+				local norm = (axisVal - SCE_RIGHT_STICK_DEADZONE * math.sign(axisVal)) / (128 - SCE_RIGHT_STICK_DEADZONE)
+				local factor = (1 + SCE_RIGHT_STICK_SENSITIVITY * norm * 0.05) ^ dtScale
+				if isContinuousWebtoon() then
+					stripZoom = math.max(1.0, math.min(maxZoom, stripZoom * factor))
+				else
+					scaleTarget(factor, zoomTarget)
 				end
 			end
 		end
-		if touch.y and oldTouch.y and (not ContextMenu or touch.y < 544 - 80 and touch.y > 80 and oldTouch.y < 544 - 80 and oldTouch.y > 80) then
+
+		-- Touch input (drag, pinch-to-zoom, swipe, edge taps)
+		if touch.y and oldTouch.y and (not ContextMenu or (touch.y < 544 - 80 and touch.y > 80 and oldTouch.y < 544 - 80 and oldTouch.y > 80)) then
 			if touchMode ~= TOUCH_MULTI then
 				if touchMode == TOUCH_IDLE then
 					touchTemp.x = touch.x
 					touchTemp.y = touch.y
 					touchMode = TOUCH_READ
+					stripVel = 0
 				end
 				velX = touch.x - oldTouch.x
 				velY = touch.y - oldTouch.y
 			end
-			if touch2.x and oldTouch2.x and page.Zoom then
+			if touch2.x and oldTouch2.x then
 				touchMode = TOUCH_MULTI
 				velX, velY = 0, 0
-				local old_Zoom = page.Zoom
+				stripVel = 0
 				local center = {
 					x = (touch.x + touch2.x) / 2,
 					y = (touch.y + touch2.y) / 2
 				}
-				local oldDist = math.sqrt((oldTouch.x - oldTouch2.x) * (oldTouch.x - oldTouch2.x) + (oldTouch.y - oldTouch2.y) * (oldTouch.y - oldTouch2.y))
+				local oldDist = math.sqrt((oldTouch.x - oldTouch2.x) ^ 2 + (oldTouch.y - oldTouch2.y) ^ 2)
 				if oldDist > 1 then
-					local newDist = math.sqrt((touch.x - touch2.x) * (touch.x - touch2.x) + (touch.y - touch2.y) * (touch.y - touch2.y))
+					local newDist = math.sqrt((touch.x - touch2.x) ^ 2 + (touch.y - touch2.y) ^ 2)
 					local n = newDist / oldDist
-					scale(n, page)
-					n = page.Zoom / old_Zoom
-					page.y = page.y - (center.y - 272) * (n - 1)
-					page.x = page.x - (center.x - 480) * (n - 1)
+					if isContinuousWebtoon() then
+						local oldSz = stripZoom
+						stripZoom = math.max(1.0, math.min(maxZoom, stripZoom * n))
+						local ratio = stripZoom / oldSz
+						local cCross = (center.x - 480) * vp.uX + (center.y - 272) * vp.uY
+						stripPanCross = stripPanCross * ratio - cCross * (ratio - 1)
+					elseif zoomTarget and zoomTarget.Zoom then
+						local old_Zoom = zoomTarget.Zoom
+						scaleTarget(n, zoomTarget)
+						local ratio = zoomTarget.Zoom / old_Zoom
+						zoomTarget.y = zoomTarget.y - (center.y - 272) * (ratio - 1)
+						zoomTarget.x = zoomTarget.x - (center.x - 480) * (ratio - 1)
+					end
 				end
 			end
 		elseif ContextMenu and ((touch.y and (touch.y >= 544 - 80 or touch.y <= 80)) or (oldTouch.y and (oldTouch.y >= 544 - 80 or oldTouch.y <= 80))) then
-			do
-			end
+			-- Handled by ContextMenu touch handler below
 		else
 			if touchMode == TOUCH_SWIPE then
-				if currentPageOffset.x > 90 or currentPageOffset.y > 90 then
-					if orientation == "Vertical" and is_down then
-						swipe("LEFT")
-					else
-						swipe("RIGHT")
-					end
-				elseif currentPageOffset.x < -90 or currentPageOffset.y < -90 then
-					if orientation == "Vertical" and is_down then
-						swipe("RIGHT")
-					else
-						swipe("LEFT")
-					end
+				local step = vp:swipeThresholdStep(currentPageOffset.x, currentPageOffset.y, 90)
+				if step ~= 0 then
+					stepIndex(step)
 				end
-				velX = 0
-				velY = 0
+				velX, velY = 0, 0
 				pageMode = PAGE_NONE
 			end
 			if touchMode ~= TOUCH_LOCK then
 				if touchMode == TOUCH_READ then
-					if Settings.PressEdgesToChangePage then
-						if touchMode == TOUCH_READ and not touch.x and oldTouch.x then
-							if orientation == "Vertical" then
-								if is_down then
-									if oldTouch.x > 480 + 180 then
-										swipe("RIGHT")
-									elseif oldTouch.x < 480 - 180 then
-										swipe("LEFT")
-									else
-										toggleContextMenu = true
-										Timer.reset(ToggleContextMenuTimer)
-									end
-								else
-									if oldTouch.y > 272 + 120 then
-										swipe("LEFT")
-									elseif oldTouch.y < 272 - 120 then
-										swipe("RIGHT")
-									else
-										toggleContextMenu = true
-										Timer.reset(ToggleContextMenuTimer)
-									end
-								end
-							elseif orientation == "Horizontal" then
-								if is_down then
-									if oldTouch.y > 272 + 120 then
-										swipe("LEFT")
-									elseif oldTouch.y < 272 - 120 then
-										swipe("RIGHT")
-									else
-										toggleContextMenu = true
-										Timer.reset(ToggleContextMenuTimer)
-									end
-								else
-									if oldTouch.x > 480 + 180 then
-										swipe("LEFT")
-									elseif oldTouch.x < 480 - 180 then
-										swipe("RIGHT")
-									else
-										toggleContextMenu = true
-										Timer.reset(ToggleContextMenuTimer)
-									end
-								end
-							end
+					if Settings.PressEdgesToChangePage and not touch.x and oldTouch.x then
+						local tapStep = vp:edgeTapStep(oldTouch.x, oldTouch.y)
+						if tapStep ~= 0 then
+							stepIndex(tapStep)
+						else
+							toggleContextMenu = true
+							Timer.reset(ToggleContextMenuTimer)
 						end
 					else
 						toggleContextMenu = true
@@ -675,36 +809,24 @@ function Reader.input(oldPad, pad, oldTouch, touch, oldTouch2, touch2)
 				touchMode = TOUCH_IDLE
 			end
 		end
+
 		if touchMode == TOUCH_READ and touchTemp.x and touch.x then
-			local len = math.sqrt((touchTemp.x - touch.x) * (touchTemp.x - touch.x) + (touchTemp.y - touch.y) * (touchTemp.y - touch.y))
-			if len > 10 then
-				if orientation == "Horizontal" then
-					if is_down then
-						if not page.Zoom or (page.Width * page.Zoom < 961 or math.abs(touch.y - touchTemp.y) > math.abs(touch.x - touchTemp.x) * 1.5) and ((bit32.band(pageMode, PAGE_RIGHT) ~= 0 and touchTemp.y > touch.y) or (bit32.band(pageMode, PAGE_LEFT) ~= 0 and touchTemp.y < touch.y)) then
-							touchMode = TOUCH_SWIPE
-						else
-							touchMode = TOUCH_MOVE
-						end
+			local dx = touch.x - touchTemp.x
+			local dy = touch.y - touchTemp.y
+			if math.sqrt(dx * dx + dy * dy) > 10 then
+				if isContinuousWebtoon() then
+					touchMode = TOUCH_MOVE
+				else
+					local effW, effH
+					if isDoublePageMode() and spreadState then
+						effW, effH = spreadState.combinedW, spreadState.combinedH
 					else
-						if not page.Zoom or (page.Height * page.Zoom < 545 or math.abs(touch.x - touchTemp.x) > math.abs(touch.y - touchTemp.y) * 1.5) and ((bit32.band(pageMode, PAGE_RIGHT) ~= 0 and touchTemp.x > touch.x) or (bit32.band(pageMode, PAGE_LEFT) ~= 0 and touchTemp.x < touch.x)) then
-							touchMode = TOUCH_SWIPE
-						else
-							touchMode = TOUCH_MOVE
-						end
+						effW, effH = getEffectiveDims(page)
 					end
-				elseif orientation == "Vertical" then
-					if is_down then
-						if not page.Zoom or (page.Width * page.Zoom < 545 or math.abs(touch.x - touchTemp.x) > math.abs(touch.y - touchTemp.y) * 1.5) and ((bit32.band(pageMode, PAGE_RIGHT) ~= 0 and touchTemp.x > touch.x) or (bit32.band(pageMode, PAGE_LEFT) ~= 0 and touchTemp.x < touch.x)) then
-							touchMode = TOUCH_SWIPE
-						else
-							touchMode = TOUCH_MOVE
-						end
+					if vp:shouldStartSwipe(dx, dy, zoomTarget, effW, effH, pageMode) then
+						touchMode = TOUCH_SWIPE
 					else
-						if not page.Zoom or (page.Height * page.Zoom < 961 or math.abs(touch.y - touchTemp.y) > math.abs(touch.x - touchTemp.x) * 1.5) and ((bit32.band(pageMode, PAGE_RIGHT) ~= 0 and touchTemp.y > touch.y) or (bit32.band(pageMode, PAGE_LEFT) ~= 0 and touchTemp.y < touch.y)) then
-							touchMode = TOUCH_SWIPE
-						else
-							touchMode = TOUCH_MOVE
-						end
+						touchMode = TOUCH_MOVE
 					end
 				end
 			end
@@ -715,16 +837,18 @@ function Reader.input(oldPad, pad, oldTouch, touch, oldTouch2, touch2)
 			Timer.reset(ToggleContextMenuTimer)
 		end
 	end
+
+	-- ContextMenu bottom bar (seekbar + prev/next chapter touch)
 	if ContextMenu and ((touch.y and (touch.y >= 544 - 80 or touch.y <= 80)) or (oldTouch.y and (oldTouch.y >= 544 - 80 or oldTouch.y <= 80))) then
 		if (touch.y and touch.y >= 544 - 80 or oldTouch.y and oldTouch.y >= 544 - 80) and (touchMode == TOUCH_IDLE or touchMode == TOUCH_READ) then
 			if touch.x and touch.x > 180 and touch.x < 780 and allPages.Count and allPages.Count > 1 then
 				local newPage = math.min(math.max(1, math.floor((touch.x - 200) / (560 / (allPages.Count - 1)) + 1)), allPages.Count)
-				if is_down and isVerticalOrientation(orientation) then
+				if vp:isSeekbarReversed() and readDirection ~= "LEFT" then
 					newPage = allPages.Count - newPage + 1
 				end
 				jumpToPage(newPage)
 			elseif not oldTouch.x and touch.x then
-				if readDirection == "LEFT" or is_down and isVerticalOrientation(orientation) then
+				if vp:isSeekbarReversed() then
 					if touch.x < 88 and currentChapterNumber < #Chapters then
 						if Cache.isCached(Chapters[currentChapterNumber].Manga) then
 							Cache.setBookmark(Chapters[currentChapterNumber], true)
@@ -751,6 +875,8 @@ function Reader.input(oldPad, pad, oldTouch, touch, oldTouch2, touch2)
 	else
 		OnTouchMenu = false
 	end
+
+	-- ContextMenu D-pad navigation
 	if ContextMenu then
 		if CursorIndex == -1 and (Controls.check(pad, SCE_CTRL_LEFT) or Controls.check(pad, SCE_CTRL_RIGHT) or Controls.check(pad, SCE_CTRL_UP) or Controls.check(pad, SCE_CTRL_DOWN)) then
 			CursorIndex = 0
@@ -801,60 +927,46 @@ function Reader.input(oldPad, pad, oldTouch, touch, oldTouch2, touch2)
 						if not (Controls.check(pad, SCE_CTRL_RIGHT) or Controls.check(pad, SCE_CTRL_LEFT)) then
 							buttonTimeSpace = 400
 						end
-						local left = is_down and orientation == "Vertical" and SCE_CTRL_RIGHT or SCE_CTRL_LEFT
-						local right = is_down and orientation == "Vertical" and SCE_CTRL_LEFT or SCE_CTRL_RIGHT
-						if allPages.Page < allPages.Count and Controls.check(pad, right) and (buttonTimeSpace < Timer.getTime(buttonTimer) or not Controls.check(oldPad, right)) then
-							swipe("LEFT")
+						local revSeek = vp:isSeekbarReversed() and readDirection ~= "LEFT"
+						local leftBtn = revSeek and SCE_CTRL_RIGHT or SCE_CTRL_LEFT
+						local rightBtn = revSeek and SCE_CTRL_LEFT or SCE_CTRL_RIGHT
+						if allPages.Page < allPages.Count and Controls.check(pad, rightBtn) and (buttonTimeSpace < Timer.getTime(buttonTimer) or not Controls.check(oldPad, rightBtn)) then
+							jumpToPage(allPages.Page + 1)
 							buttonTimeSpace = math.max(buttonTimeSpace / 2, 10)
 							Timer.reset(buttonTimer)
-						elseif allPages.Page > 1 and Controls.check(pad, left) and (buttonTimeSpace < Timer.getTime(buttonTimer) or not Controls.check(oldPad, left)) then
-							swipe("RIGHT")
+						elseif allPages.Page > 1 and Controls.check(pad, leftBtn) and (buttonTimeSpace < Timer.getTime(buttonTimer) or not Controls.check(oldPad, leftBtn)) then
+							jumpToPage(allPages.Page - 1)
 							buttonTimeSpace = math.max(buttonTimeSpace / 2, 10)
 							Timer.reset(buttonTimer)
 						end
 					elseif not Controls.check(oldPad, SCE_CTRL_CROSS) then
 						if CursorIndex == 0 then
-							if allPages.Page > 0 then
-								local bookmark
-								if readDirection == "LEFT" then
-									bookmark = allPages.Count - allPages.Page + 1
-								else
-									bookmark = allPages.Page
-								end
-								if bookmark == 1 then
-									bookmark = nil
-								elseif bookmark == allPages.Count then
-									bookmark = true
-								end
-								if Cache.isCached(Chapters[currentChapterNumber].Manga) then
-									Cache.setBookmark(Chapters[currentChapterNumber], bookmark)
-								end
-							end
-							exit()
+							saveBookmarkAndExit()
+							return
 						elseif CursorIndex == 1 and currentState == STATE_READING then
 							if allPages[allPages.Page or -1] then
 								deletePageImage(allPages.Page)
-								loadPageImage(allPages.Page)
+								loadPageImage(allPages.Page, false)
 							end
 						elseif CursorIndex == 2 and currentState == STATE_READING then
-							if allPages[allPages.Page or -1] and (allPages[allPages.Page or -1].Link or allPages[allPages.Page or -1].Path) then
+							if allPages[allPages.Page or -1] then
 								Extra.setChapters(Chapters[currentChapterNumber].Manga, Chapters[currentChapterNumber], allPages[allPages.Page])
 							end
 						else
-							if readDirection == "LEFT" or is_down and orientation == "Vertical" then
+							if vp:isSeekbarReversed() then
 								if CursorIndex == 3 and currentChapterNumber < #Chapters then
 									if Cache.isCached(Chapters[currentChapterNumber].Manga) then
 										Cache.setBookmark(Chapters[currentChapterNumber], true)
 									end
 									Reader.loadChapter(currentChapterNumber + 1)
 								elseif CursorIndex == 5 and currentChapterNumber > 1 then
-									Reader.loadChapter(currentChapterNumber - 1)
 									startPage = false
+									Reader.loadChapter(currentChapterNumber - 1)
 								end
 							else
 								if CursorIndex == 3 and currentChapterNumber > 1 then
-									Reader.loadChapter(currentChapterNumber - 1)
 									startPage = false
+									Reader.loadChapter(currentChapterNumber - 1)
 								elseif CursorIndex == 5 and currentChapterNumber < #Chapters then
 									if Cache.isCached(Chapters[currentChapterNumber].Manga) then
 										Cache.setBookmark(Chapters[currentChapterNumber], true)
@@ -866,34 +978,25 @@ function Reader.input(oldPad, pad, oldTouch, touch, oldTouch2, touch2)
 					end
 				end
 				if CursorIndex == 4 and currentState == STATE_READING then
-					local current_page = allPages.Page
-					current_page = math.max(1, math.min(current_page, allPages.Count))
-					local point = 0
-					if allPages.Count == 1 then
-						point = 560
-					else
-						point = ((current_page - 1) * 560 / (allPages.Count - 1))
-					end
-					if readDirection == "LEFT" then
-						CursorDestination = CreatePoint(200 + point, 544 - 40)
-					elseif orientation == "Vertical" and is_down then
-						if allPages.Count == 1 then
-							point = 560
+					local curP = math.max(1, math.min(allPages.Page, allPages.Count))
+					local point = 560
+					if allPages.Count > 1 then
+						if vp:isSeekbarReversed() and readDirection ~= "LEFT" then
+							point = ((allPages.Count - curP) * 560 / (allPages.Count - 1))
 						else
-							point = (((allPages.Count - allPages.Page + 1) - 1) * 560 / (allPages.Count - 1))
+							point = ((curP - 1) * 560 / (allPages.Count - 1))
 						end
-						CursorDestination = CreatePoint(200 + point, 544 - 40)
-					else
-						CursorDestination = CreatePoint(200 + point, 544 - 40)
 					end
+					CursorDestination = CreatePoint(200 + point, 544 - 40)
 				else
 					CursorDestination = CursorPlaces[CursorIndex + 1]
 				end
-				CursorPoint.x = CursorPoint.x + (CursorDestination.x - CursorPoint.x) / 4
-				CursorPoint.y = CursorPoint.y + (CursorDestination.y - CursorPoint.y) / 4
+				CursorPoint.x = RV.approach(CursorPoint.x, CursorDestination.x, 0.25, lastDt)
+				CursorPoint.y = RV.approach(CursorPoint.y, CursorDestination.y, 0.25, lastDt)
 			end
 		end
 	end
+
 	if touch.x or not ContextMenu then
 		CursorIndex = -1
 	end
@@ -902,15 +1005,275 @@ function Reader.input(oldPad, pad, oldTouch, touch, oldTouch2, touch2)
 	end
 end
 
-local counterShift = 0
+--------------------------------------------------------------------------------
+-- Update Loop
+--------------------------------------------------------------------------------
+
+local function updateWebtoonMode(dt)
+	local count = allPages.Count or 0
+	if count < 1 then
+		return
+	end
+
+	local totalH, anchorDelta = RV.Webtoon.recomputeStrip(allPages, count, vp.viewW, vp.viewH, stripPos)
+	stripTotalH = totalH
+	if anchorDelta ~= 0 then
+		stripPos = stripPos + anchorDelta
+	end
+
+	-- Apply touch drag / flick inertia along strip axis
+	if touchMode == TOUCH_MOVE then
+		local deltaAlongV = -(velX * vp.vX + velY * vp.vY) / math.max(1, stripZoom)
+		local deltaCross = (velX * vp.uX + velY * vp.uY)
+		stripPos = stripPos + deltaAlongV
+		stripPanCross = stripPanCross + deltaCross
+		stripVel = deltaAlongV / math.max(0.25, dt * 60)
+	elseif touchMode == TOUCH_IDLE or OnTouchMenu then
+		stripPos = stripPos + stripVel * (dt * 60)
+		stripVel = RV.decay(stripVel, 0.90, dt)
+		if math.abs(stripVel) < 0.05 then
+			stripVel = 0
+		end
+	end
+
+	-- Clamp cross-axis pan
+	local maxPanCross = math.max(0, (vp.viewW * stripZoom - vp.viewW) / 2)
+	if stripPanCross > maxPanCross then
+		stripPanCross = maxPanCross
+	elseif stripPanCross < -maxPanCross then
+		stripPanCross = -maxPanCross
+	end
+
+	-- Clamp stripPos and detect chapter boundary overscroll pull
+	local halfViewUnscaled = (vp.viewH / 2) / math.max(1, stripZoom)
+	local minPos = math.min(stripTotalH / 2, halfViewUnscaled)
+	local maxPos = math.max(minPos, stripTotalH - halfViewUnscaled)
+
+	if stripPos < minPos then
+		local overscroll = minPos - stripPos
+		if touchMode == TOUCH_MOVE and currentChapterNumber > 1 then
+			stripBoundaryPull = overscroll
+			stripPos = minPos - math.min(overscroll, 160)
+		else
+			if stripBoundaryPull > 110 and currentChapterNumber > 1 then
+				Cache.setBookmark(Chapters[currentChapterNumber], nil)
+				startPage = false
+				stripBoundaryPull = 0
+				Reader.loadChapter(currentChapterNumber - 1)
+				return
+			end
+			stripBoundaryPull = 0
+			stripPos = minPos
+			stripVel = 0
+		end
+	elseif stripPos > maxPos then
+		local overscroll = stripPos - maxPos
+		if touchMode == TOUCH_MOVE and currentChapterNumber < #Chapters then
+			stripBoundaryPull = overscroll
+			stripPos = maxPos + math.min(overscroll, 160)
+		else
+			if stripBoundaryPull > 110 and currentChapterNumber < #Chapters then
+				Cache.setBookmark(Chapters[currentChapterNumber], true)
+				stripBoundaryPull = 0
+				Reader.loadChapter(currentChapterNumber + 1)
+				return
+			end
+			stripBoundaryPull = 0
+			stripPos = maxPos
+			stripVel = 0
+		end
+	else
+		stripBoundaryPull = 0
+	end
+
+	-- Determine visible pages and manage sliding VRAM window
+	local firstIdx, lastIdx, centerIdx = RV.Webtoon.getVisibleRange(allPages, count, stripPos, vp.viewH, stripZoom, 96)
+	allPages.Page = centerIdx
+
+	for i = firstIdx, lastIdx do
+		local pt = allPages[i]
+		if pt and not pt.Image and not pt._loadAttempted then
+			loadPageImage(i, false)
+		end
+	end
+	-- Preload 1 page ahead and 1 page behind the visible strip window
+	local preloads = { lastIdx + 1, firstIdx - 1 }
+	for _, pIdx in ipairs(preloads) do
+		local pt = allPages[pIdx]
+		if pt and not pt.Image and not pt._loadAttempted and not (pt.Link == "LoadPrev" or pt.Link == "LoadNext") then
+			loadPageImage(pIdx, true)
+			break
+		end
+	end
+	evictOutsideWindow(firstIdx - 1, lastIdx + 2)
+end
+
+local function updatePagedMode(dt)
+	local dtScale = dt * 60
+	local curPageObj = allPages[allPages.Page]
+
+	-- Preload partner page (double-page) and neighbor pages once current page is ready
+	if curPageObj and math.abs(currentPageOffset.x) < 10 and math.abs(currentPageOffset.y) < 10 then
+		if isDoublePageMode() then
+			local sp = getActiveSpread(allPages.Page)
+			if sp and sp.isPair and sp.secondaryIdx then
+				local partner = allPages[sp.secondaryIdx]
+				if partner and not partner.Image and not partner._loadAttempted then
+					loadPageImage(sp.secondaryIdx, false)
+				end
+			end
+			if curPageObj.Image and sp then
+				local preloadOrder = { sp.stepPlusIdx, sp.stepMinusIdx }
+				for _, pIdx in ipairs(preloadOrder) do
+					local pt = allPages[pIdx]
+					if pt and not pt.Image and not pt._loadAttempted and not (pt.Link == "LoadPrev" or pt.Link == "LoadNext") then
+						loadPageImage(pIdx, true)
+						break
+					end
+				end
+			end
+		elseif curPageObj.Image then
+			local dir = (allPages.PrevPage and allPages.PrevPage ~= allPages.Page) and math.sign(allPages.Page - allPages.PrevPage) or (readDirection == "LEFT" and -1 or 1)
+			local preloadOrder = { allPages.Page + dir, allPages.Page - dir }
+			for _, pIdx in ipairs(preloadOrder) do
+				local pt = allPages[pIdx]
+				if pt and not pt.Image and not pt._loadAttempted and not (pt.Link == "LoadPrev" or pt.Link == "LoadNext") then
+					loadPageImage(pIdx, true)
+					break
+				end
+			end
+		end
+	end
+
+	-- Compute page measurements via unified viewport transform
+	local isSpreadPair = false
+	local activeSp = isDoublePageMode() and getActiveSpread(allPages.Page) or nil
+	if activeSp and activeSp.isPair then
+		local lp = allPages[activeSp.leftIdx]
+		local rp = allPages[activeSp.rightIdx]
+		if lp and rp and lp.Image and rp.Image then
+			isSpreadPair = true
+			if not spreadState or spreadState.leftIdx ~= activeSp.leftIdx or spreadState.rightIdx ~= activeSp.rightIdx then
+				local layout = RV.Spread.computePairLayout(lp.Image.Width, lp.Image.Height, rp.Image.Width, rp.Image.Height, vp.viewW, vp.viewH)
+				spreadState = {
+					leftIdx = activeSp.leftIdx,
+					rightIdx = activeSp.rightIdx,
+					combinedW = layout.combinedW,
+					combinedH = layout.combinedH,
+					leftZoomFactor = layout.leftZoomFactor,
+					rightZoomFactor = layout.rightZoomFactor,
+					leftNormW = layout.leftNormW,
+					rightNormW = layout.rightNormW,
+					Zoom = layout.Zoom,
+					min_Zoom = layout.min_Zoom,
+					start_Zoom = layout.start_Zoom,
+					x = 480,
+					y = 272
+				}
+			end
+		else
+			spreadState = nil
+		end
+	else
+		spreadState = nil
+	end
+
+	local offsets = readDirection == "LEFT" and {1, -1, 0} or {-1, 1, 0}
+	for k = 1, #offsets do
+		local slot = offsets[k]
+		local page = allPages[allPages.Page + slot]
+		if page and not page.Zoom and page.Image then
+			page.Width = page.Image.Width
+			page.Height = page.Image.Height
+			local effW, effH = getEffectiveDims(page)
+			local enterDir = 0
+			if slot == 0 and allPages.PrevPage then
+				enterDir = (allPages.PrevPage > allPages.Page) and -1 or 1
+			end
+			local layout = vp:computePageLayout(effW, effH, autozoom, slot, enterDir)
+			page.Zoom = layout.Zoom
+			page.min_Zoom = layout.min_Zoom
+			page.start_Zoom = layout.start_Zoom
+			page.x = layout.x
+			page.y = layout.y
+		end
+	end
+
+	-- Apply pan / swipe inertia (dt-normalized)
+	local target = isSpreadPair and spreadState or curPageObj
+	if touchMode == TOUCH_IDLE or touchMode == TOUCH_MOVE then
+		if target and target.Zoom then
+			if touchMode == TOUCH_MOVE then
+				target.x = target.x + velX
+				target.y = target.y + velY
+			else
+				target.x = target.x + velX * dtScale
+				target.y = target.y + velY * dtScale
+			end
+		end
+		if touchMode == TOUCH_IDLE or OnTouchMenu then
+			velX = RV.decay(velX, 0.90, dt)
+			velY = RV.decay(velY, 0.90, dt)
+			if math.abs(velX) < 0.05 then velX = 0 end
+			if math.abs(velY) < 0.05 then velY = 0 end
+		end
+	elseif touchMode == TOUCH_SWIPE then
+		local axis = vp.pageAxis
+		local deltaV = (axis == "x") and velX or velY
+		currentPageOffset[axis] = currentPageOffset[axis] + deltaV
+		local hasPrev = allPages[allPages.Page - 1] ~= nil
+		local hasNext = allPages.Page ~= #allPages
+		local projected = currentPageOffset[axis] * vp.pageStepSign
+		if projected > 0 and not hasPrev then
+			currentPageOffset[axis] = 0
+		elseif projected < 0 and not hasNext then
+			currentPageOffset[axis] = 0
+		end
+	end
+
+	-- Snap page offset smoothly back to 0 (dt-normalized)
+	if touchMode ~= TOUCH_SWIPE then
+		local axis = vp.pageAxis
+		currentPageOffset[axis] = RV.decay(currentPageOffset[axis], 1 / 1.3, dt)
+		if math.abs(currentPageOffset[axis]) < 1 then
+			currentPageOffset[axis] = 0
+			if allPages[allPages.Page] and allPages[allPages.Page].Link == "LoadNext" then
+				Cache.setBookmark(Chapters[currentChapterNumber], true)
+				Reader.loadChapter(currentChapterNumber + 1)
+				return
+			end
+			if allPages[allPages.Page] and allPages[allPages.Page].Link == "LoadPrev" then
+				Cache.setBookmark(Chapters[currentChapterNumber], nil)
+				startPage = false
+				Reader.loadChapter(currentChapterNumber - 1)
+				return
+			end
+		end
+	end
+
+	-- Clamp active page / spread bounds
+	local hasPrev = allPages[allPages.Page - 1] ~= nil
+	local hasNext = allPages.Page ~= #allPages
+	if isSpreadPair and spreadState then
+		pageMode = vp:clampPage(spreadState, spreadState.combinedW, spreadState.combinedH, hasPrev, hasNext)
+	else
+		local effW, effH = getEffectiveDims(curPageObj)
+		pageMode = vp:clampPage(curPageObj, effW, effH, hasPrev, hasNext)
+	end
+end
 
 function Reader.update()
+	local dt = RV.clampDt(Timer.getTime(frameTimer))
+	Timer.reset(frameTimer)
+	lastDt = dt
+
 	if toggleContextMenu and Timer.getTime(ToggleContextMenuTimer) > 300 then
 		Timer.reset(chapterNameTickerTimer)
 		Timer.reset(mangaNameTickerTimer)
 		ContextMenu = not ContextMenu
 		toggleContextMenu = false
 	end
+
 	if currentState == STATE_LOADING then
 		if Chapters[currentChapterNumber].Pages.Done then
 			if #Chapters[currentChapterNumber].Pages == 0 then
@@ -949,34 +1312,31 @@ function Reader.update()
 					}
 				end
 			end
+
 			if readDirection == "RIGHT" or is_down then
 				startPage = startPage and startPage > 0 and startPage <= allPages.Count and startPage or startPage == false and -1 or nil
 				if startPage == -1 then
 					startPage = false
 				end
 				if currentChapterNumber ~= 1 then
-					allPages[0] = {
-						Link = "LoadPrev",
-						x = 0,
-						y = 0
-					}
+					allPages[0] = { Link = "LoadPrev", x = 0, y = 0 }
 				end
 				if currentChapterNumber < #Chapters then
-					allPages[#allPages + 1] = {
-						Link = "LoadNext",
-						x = 0,
-						y = 0
-					}
+					allPages[#allPages + 1] = { Link = "LoadNext", x = 0, y = 0 }
 				end
-				if startPage then
-					allPages.Page = startPage - 1
-					changePage(startPage)
-				elseif startPage == false then
-					allPages.Page = allPages.Count + 1
-					changePage(allPages.Count)
-				else
-					allPages.Page = 0
-					changePage(1)
+				local initIdx = startPage and startPage or (startPage == false and allPages.Count or 1)
+				allPages.Page = (startPage == false) and (allPages.Count + 1) or (initIdx - 1)
+				changePage(initIdx)
+				if isContinuousWebtoon() then
+					stripTotalH = RV.Webtoon.recomputeStrip(allPages, allPages.Count, vp.viewW, vp.viewH, nil)
+					local p = allPages[initIdx]
+					if p and p.stripTop then
+						if startPage == false then
+							stripPos = math.max(vp.viewH / 2, stripTotalH - vp.viewH / 2)
+						else
+							stripPos = p.stripTop + math.min((p.stripH or vp.viewH) / 2, vp.viewH / 2)
+						end
+					end
 				end
 				startPage = nil
 			elseif readDirection == "LEFT" then
@@ -985,18 +1345,10 @@ function Reader.update()
 					startPage = false
 				end
 				if currentChapterNumber < #Chapters then
-					allPages[0] = {
-						Link = "LoadNext",
-						x = 0,
-						y = 0
-					}
+					allPages[0] = { Link = "LoadNext", x = 0, y = 0 }
 				end
 				if currentChapterNumber ~= 1 then
-					allPages[#allPages + 1] = {
-						Link = "LoadPrev",
-						x = 0,
-						y = 0
-					}
+					allPages[#allPages + 1] = { Link = "LoadPrev", x = 0, y = 0 }
 				end
 				if startPage then
 					allPages.Page = allPages.Count - startPage + 2
@@ -1016,379 +1368,107 @@ function Reader.update()
 		if not allPages[allPages.Page] then
 			return
 		end
-		gesture_touch_update()
-		-- Preload next/prev page once when current page is ready (no 60 FPS PrevPage eviction or infinite failed retry!)
-		local curPageObj = allPages[allPages.Page]
-		if curPageObj and curPageObj.Image and math.abs(currentPageOffset.x) < 10 and math.abs(currentPageOffset.y) < 10 then
-			local dir = (allPages.PrevPage and allPages.PrevPage ~= allPages.Page) and math.sign(allPages.Page - allPages.PrevPage) or (readDirection == "LEFT" and -1 or 1)
-			local preloadOrder = { allPages.Page + dir, allPages.Page - dir }
-			for _, p in ipairs(preloadOrder) do
-				local pt = allPages[p]
-				if pt and not pt.Image and not pt._loadAttempted and not (pt.Link == "LoadPrev" or pt.Link == "LoadNext") then
-					loadPageImage(p, true)
+		gesture_touch_update(dt)
+		if isContinuousWebtoon() then
+			updateWebtoonMode(dt)
+		else
+			updatePagedMode(dt)
+		end
+		if Timer.getTime(hideCounterTimer) > 1500 or MenuFade > 0 then
+			counterShift = RV.stepLinear(counterShift, -30, 90, dt)
+		else
+			counterShift = RV.stepLinear(counterShift, 0, 90, dt)
+		end
+	end
+
+	MenuFade = RV.stepLinear(MenuFade, ContextMenu and 1 or 0, 6, dt)
+	CursorFade = RV.stepLinear(CursorFade, CursorIndex >= 0 and 1 or 0, 6, dt)
+end
+
+--------------------------------------------------------------------------------
+-- Rendering Helpers
+--------------------------------------------------------------------------------
+
+local function drawPageTexture(page, drawX, drawY, zoom, angle, offsetX, offsetY, splitCrop)
+	offsetX = offsetX or 0
+	offsetY = offsetY or 0
+	if type(page.Image.e or page.Image) == "table" and page.Image.Parts then
+		local imgW = page.Image.Width
+		local imgH = page.Image.Height
+		local sliceH = page.Image.SliceHeight or 4096
+		for k = 1, page.Image.Parts do
+			if page.Image[k] and page.Image[k].e then
+				local actualH = page.Image[k].Height or Graphics.getImageHeight(page.Image[k].e)
+				local sliceW = page.Image[k].Width or imgW
+				local cx, cy, visible = vp:computeSlicePos(drawX, drawY, imgW, imgH, zoom, k, sliceH, actualH, offsetX, offsetY)
+				if visible then
+					local halfScrW, halfScrH = vp:screenSize(sliceW / 2, actualH / 2, zoom)
+					Graphics.fillRect(cx - halfScrW, cx + halfScrW, cy - halfScrH, cy + halfScrH, COLOR_BLACK)
+					Graphics.drawImageExtended(cx, cy, page.Image[k].e, 0, 0, sliceW, actualH, angle, zoom, zoom)
+				end
+			else
+				local cx, cy, visible = vp:computeSlicePos(drawX, drawY, imgW, imgH, zoom, k, sliceH, sliceH, offsetX, offsetY)
+				if visible then
+					local loading = Language[Settings.Language].READER.LOADING_SEGMENT .. string.sub("...", 1, math.ceil(Timer.getTime(GlobalTimer) / 250) % 4)
+					local w = Font.getTextWidth(FONT16, loading)
+					Font.print(FONT16, cx - w / 2, cy - 10, loading, COLOR_FONT)
+				end
+			end
+		end
+	elseif type(page.Image.e or page.Image) == "table" then
+		-- Animated GIF
+		local all_delay = 0
+		for k = 1, #page.Image do
+			all_delay = all_delay + (page.Image[k].Delay or 0)
+		end
+		local frame = 1
+		if all_delay > 0 then
+			local anim_timer = Timer.getTime(GlobalTimer) % all_delay
+			for k = 1, #page.Image do
+				if anim_timer > (page.Image[k].Delay or 0) then
+					frame = frame + 1
+					anim_timer = anim_timer - (page.Image[k].Delay or 0)
+				else
 					break
 				end
 			end
 		end
-		local o = readDirection == "LEFT" and {1, -1, 0} or {-1, 1, 0}
-		for k = 1, #o do
-			local i = o[k]
-			local page = allPages[allPages.Page + i]
-			if page and not page.Zoom and page.Image then
-				local Image = page.Image
-				if orientation == "Horizontal" then
-					if is_down then
-						page.Width, page.Height, page.x, page.y = Image.Width, Image.Height, 480, 272 + i * 544
-						Console.write("Added " .. allPages.Page + i)
-						if autozoom == "Smart" then
-							if page.Width < page.Height then
-								page.Zoom = 960 / page.Width
-							else
-								page.Zoom = 544 / page.Height
-							end
-						elseif autozoom == "Width" then
-							page.Zoom = 960 / page.Width
-						elseif autozoom == "Height" then
-							page.Zoom = 544 / page.Height
-						else
-							page.Zoom = 960 / page.Width
-						end
-						if page.Height * page.Zoom >= 544 then
-							if i == 0 then
-								if allPages.PrevPage > allPages.Page then
-									page.y = page.y + (544 - page.Height * page.Zoom) / 2
-								elseif allPages.PrevPage < allPages.Page then
-									page.y = page.y - (544 - page.Height * page.Zoom) / 2
-								end
-							else
-								page.y = page.y - i * (544 - page.Height * page.Zoom) / 2
-							end
-						end
-						page.min_Zoom = math.min(544 / page.Height, 960 / page.Width)
-						if page.Zoom * page.Width > 960 then
-							page.x = 960 - (page.Width * page.Zoom) / 2
-						end
-						page.start_Zoom = page.Zoom
-					else
-						page.Width, page.Height, page.x, page.y = Image.Width, Image.Height, 480 + i * 960, 272
-						Console.write("Added " .. allPages.Page + i)
-						if autozoom == "Smart" then
-							if page.Width > page.Height then
-								page.Zoom = 544 / page.Height
-							else
-								page.Zoom = 960 / page.Width
-							end
-						elseif autozoom == "Width" then
-							page.Zoom = 960 / page.Width
-						elseif autozoom == "Height" then
-							page.Zoom = 544 / page.Height
-						else
-							page.Zoom = 960 / page.Width
-						end
-						if page.Width * page.Zoom >= 960 then
-							if i == 0 then
-								if allPages.PrevPage > allPages.Page then
-									page.x = page.x + (960 - page.Width * page.Zoom) / 2
-								elseif allPages.PrevPage < allPages.Page then
-									page.x = page.x - (960 - page.Width * page.Zoom) / 2
-								end
-							else
-								page.x = page.x - i * (960 - page.Width * page.Zoom) / 2
-							end
-						end
-						page.min_Zoom = math.min(544 / page.Height, 960 / page.Width)
-						if page.Zoom * page.Height > 544 then
-							page.y = page.Zoom * page.Height / 2
-						end
-						page.start_Zoom = page.Zoom
-					end
-				elseif isVerticalOrientation(orientation) then
-					if is_down then
-						page.Width, page.Height, page.x, page.y = Image.Width, Image.Height, 480 - i * 960, 272
-						Console.write("Added " .. allPages.Page + i)
-						if autozoom == "Smart" then
-							if page.Width > page.Height then
-								page.Zoom = 960 / page.Height
-							else
-								page.Zoom = 544 / page.Width
-							end
-						elseif autozoom == "Width" then
-							page.Zoom = 544 / page.Width
-						elseif autozoom == "Height" then
-							page.Zoom = 960 / page.Height
-						else
-							page.Zoom = 544 / page.Width
-						end
-						if page.Height * page.Zoom >= 960 then
-							if i == 0 then
-								if allPages.PrevPage > allPages.Page then
-									page.x = page.x - (960 - page.Height * page.Zoom) / 2
-								elseif allPages.PrevPage < allPages.Page then
-									page.x = page.x + (960 - page.Height * page.Zoom) / 2
-								end
-							else
-								page.x = page.x + i * (960 - page.Height * page.Zoom) / 2
-							end
-						end
-						page.min_Zoom = math.min(960 / page.Height, 544 / page.Width)
-						if page.Zoom * page.Width > 544 then
-							page.y = 544 - (page.Zoom * page.Width) / 2
-						end
-						page.start_Zoom = page.Zoom
-					else
-						page.Width, page.Height, page.x, page.y = Image.Width, Image.Height, 480, 272 + i * 544
-						Console.write("Added " .. allPages.Page + i)
-						if autozoom == "Smart" then
-							if page.Width > page.Height then
-								page.Zoom = 960 / page.Height
-							else
-								page.Zoom = 544 / page.Width
-							end
-						elseif autozoom == "Width" then
-							page.Zoom = 544 / page.Width
-						elseif autozoom == "Height" then
-							page.Zoom = 960 / page.Height
-						else
-							page.Zoom = 544 / page.Width
-						end
-						if page.Width * page.Zoom >= 544 then
-							if i == 0 then
-								if allPages.PrevPage > allPages.Page then
-									page.y = page.y + (544 - page.Width * page.Zoom) / 2
-								elseif allPages.PrevPage < allPages.Page then
-									page.y = page.y - (544 - page.Width * page.Zoom) / 2
-								end
-							else
-								page.y = page.y - i * (544 - page.Width * page.Zoom) / 2
-							end
-						end
-						page.min_Zoom = math.min(960 / page.Height, 544 / page.Width)
-						if page.Zoom * page.Height > 960 then
-							page.x = 960 - (page.Zoom * page.Height) / 2
-						end
-						page.start_Zoom = page.Zoom
-					end
-				end
-			end
+		if page.Image[frame] and page.Image[frame].Image and page.Image[frame].Image.e then
+			local cx = math.ceil((offsetX + drawX) * 4) / 4
+			local cy = math.ceil((offsetY + drawY) * 4) / 4
+			local srcX = splitCrop and splitCrop.srcX or 0
+			local srcW = splitCrop and splitCrop.srcW or page.Image.Width
+			local srcH = splitCrop and splitCrop.srcH or page.Image.Height
+			local halfScrW, halfScrH = vp:screenSize(srcW / 2, srcH / 2, zoom)
+			Graphics.fillRect(cx - halfScrW, cx + halfScrW, cy - halfScrH, cy + halfScrH, COLOR_BLACK)
+			Graphics.drawImageExtended(cx, cy, page.Image[frame].Image.e, srcX, 0, srcW, srcH, angle, zoom, zoom)
 		end
-		if touchMode == TOUCH_IDLE or touchMode == TOUCH_MOVE then
-			local page = allPages[allPages.Page]
-			if page and page.Zoom then
-				page.x = page.x + velX
-				page.y = page.y + velY
-			end
-			if touchMode == TOUCH_IDLE or OnTouchMenu then
-				velY = velY * 0.9
-				velX = velX * 0.9
-			end
-		elseif touchMode == TOUCH_SWIPE then
-			if (orientation == "Horizontal" and not is_down) or (orientation == "Vertical" and is_down) then
-				if orientation == "Vertical" then
-					currentPageOffset.x = currentPageOffset.x + velX
-					if currentPageOffset.x < 0 and not allPages[allPages.Page - 1] then
-						currentPageOffset.x = 0
-					elseif currentPageOffset.x > 0 and allPages.Page == #allPages then
-						currentPageOffset.x = 0
-					end
-				else
-					currentPageOffset.x = currentPageOffset.x + velX
-					if currentPageOffset.x > 0 and not allPages[allPages.Page - 1] then
-						currentPageOffset.x = 0
-					elseif currentPageOffset.x < 0 and allPages.Page == #allPages then
-						currentPageOffset.x = 0
-					end
-				end
-			else
-				currentPageOffset.y = currentPageOffset.y + velY
-				if currentPageOffset.y > 0 and not allPages[allPages.Page - 1] then
-					currentPageOffset.y = 0
-				elseif currentPageOffset.y < 0 and allPages.Page == #allPages then
-					currentPageOffset.y = 0
-				end
-			end
-		end
-		if touchMode ~= TOUCH_SWIPE then
-			local dir = "x"
-			if orientation == "Vertical" and not is_down or orientation == "Horizontal" and is_down then
-				dir = "y"
-			end
-			currentPageOffset[dir] = currentPageOffset[dir] / 1.3
-			if math.abs(currentPageOffset[dir]) < 1 then
-				currentPageOffset[dir] = 0
-				if allPages[allPages.Page] and allPages[allPages.Page].Link == "LoadNext" then
-					Cache.setBookmark(Chapters[currentChapterNumber], true)
-					Reader.loadChapter(currentChapterNumber + 1)
-					return
-				end
-				if allPages[allPages.Page] and allPages[allPages.Page].Link == "LoadPrev" then
-					Cache.setBookmark(Chapters[currentChapterNumber], nil)
-					startPage = false
-					Reader.loadChapter(currentChapterNumber - 1)
-					return
-				end
-			end
-		end
-		local page = allPages[allPages.Page]
-		if orientation == "Horizontal" then
-			if is_down then
-				if page.Zoom then
-					if page.Width * page.Zoom < 960 then
-						page.x = 480
-					elseif page.x - page.Width / 2 * page.Zoom > 0 then
-						page.x = page.Width / 2 * page.Zoom
-					elseif page.x + page.Width / 2 * page.Zoom < 960 then
-						page.x = 960 - page.Width / 2 * page.Zoom
-					end
-					if page.Zoom * page.Height > 545 then
-						if page.y - page.Height / 2 * page.Zoom >= 0 then
-							page.y = page.Height / 2 * page.Zoom
-							if allPages[allPages.Page - 1] then
-								pageMode = PAGE_LEFT
-							else
-								pageMode = PAGE_NONE
-							end
-						elseif page.y + page.Height / 2 * page.Zoom <= 544 then
-							page.y = 544 - page.Height / 2 * page.Zoom
-							if allPages.Page ~= #allPages then
-								pageMode = PAGE_RIGHT
-							else
-								pageMode = PAGE_NONE
-							end
-						else
-							pageMode = PAGE_NONE
-						end
-					else
-						page.y = 272
-						pageMode = PAGE_LEFT + PAGE_RIGHT
-					end
-				else
-					pageMode = PAGE_LEFT + PAGE_RIGHT
-				end
-			else
-				if page.Zoom then
-					if page.Height * page.Zoom < 544 then
-						page.y = 272
-					elseif page.y - page.Height / 2 * page.Zoom > 0 then
-						page.y = page.Height / 2 * page.Zoom
-					elseif page.y + page.Height / 2 * page.Zoom < 544 then
-						page.y = 544 - page.Height / 2 * page.Zoom
-					end
-					if page.Zoom * page.Width > 961 then
-						if page.x - page.Width / 2 * page.Zoom >= 0 then
-							page.x = page.Width / 2 * page.Zoom
-							if allPages[allPages.Page - 1] then
-								pageMode = PAGE_LEFT
-							else
-								pageMode = PAGE_NONE
-							end
-						elseif page.x + page.Width / 2 * page.Zoom <= 960 then
-							page.x = 960 - page.Width / 2 * page.Zoom
-							if allPages.Page ~= #allPages then
-								pageMode = PAGE_RIGHT
-							else
-								pageMode = PAGE_NONE
-							end
-						else
-							pageMode = PAGE_NONE
-						end
-					else
-						page.x = 480
-						pageMode = PAGE_LEFT + PAGE_RIGHT
-					end
-				else
-					pageMode = PAGE_LEFT + PAGE_RIGHT
-				end
-			end
-		elseif orientation == "Vertical" then
-			if is_down then
-				if page.Zoom then
-					if page.Width * page.Zoom < 544 then
-						page.y = 272
-					elseif page.y - page.Width / 2 * page.Zoom > 0 then
-						page.y = page.Width / 2 * page.Zoom
-					elseif page.y + page.Width / 2 * page.Zoom < 544 then
-						page.y = 544 - page.Width / 2 * page.Zoom
-					end
-					if page.Zoom * page.Height > 961 then
-						if page.x - page.Height / 2 * page.Zoom >= 0 then
-							page.x = page.Height / 2 * page.Zoom
-							if allPages.Page ~= #allPages then
-								pageMode = PAGE_LEFT
-							else
-								pageMode = PAGE_NONE
-							end
-						elseif page.x + page.Height / 2 * page.Zoom <= 960 then
-							page.x = 960 - page.Height / 2 * page.Zoom
-							if allPages[allPages.Page - 1] then
-								pageMode = PAGE_RIGHT
-							else
-								pageMode = PAGE_NONE
-							end
-						else
-							pageMode = PAGE_NONE
-						end
-					else
-						page.x = 480
-						pageMode = PAGE_LEFT + PAGE_RIGHT
-					end
-				else
-					pageMode = PAGE_LEFT + PAGE_RIGHT
-				end
-			else
-				if page.Zoom then
-					if page.Height * page.Zoom < 960 then
-						page.x = 480
-					elseif page.x - page.Height / 2 * page.Zoom > 0 then
-						page.x = page.Height / 2 * page.Zoom
-					elseif page.x + page.Height / 2 * page.Zoom < 960 then
-						page.x = 960 - page.Height / 2 * page.Zoom
-					end
-					if page.Zoom * page.Width > 545 then
-						if page.y - page.Width / 2 * page.Zoom >= 0 then
-							page.y = page.Width / 2 * page.Zoom
-							if allPages[allPages.Page - 1] then
-								pageMode = PAGE_LEFT
-							else
-								pageMode = PAGE_NONE
-							end
-						elseif page.y + page.Width / 2 * page.Zoom <= 544 then
-							page.y = 544 - page.Width / 2 * page.Zoom
-							if allPages.Page ~= #allPages then
-								pageMode = PAGE_RIGHT
-							else
-								pageMode = PAGE_NONE
-							end
-						else
-							pageMode = PAGE_NONE
-						end
-					else
-						page.y = 272
-						pageMode = PAGE_LEFT + PAGE_RIGHT
-					end
-				else
-					pageMode = PAGE_LEFT + PAGE_RIGHT
-				end
-			end
-		end
-		if Timer.getTime(hideCounterTimer) > 1500 or MenuFade > 0 then
-			counterShift = math.max(counterShift - 1.5, -30)
-		else
-			counterShift = math.min(counterShift + 1.5, 0)
-		end
-	end
-	if ContextMenu then
-		MenuFade = math.min(MenuFade + 0.1, 1)
-	else
-		MenuFade = math.max(MenuFade - 0.1, 0)
-	end
-	if CursorIndex >= 0 then
-		CursorFade = math.min(CursorFade + 0.1, 1)
-	else
-		CursorFade = math.max(CursorFade - 0.1, 0)
+	elseif page.Image.e then
+		local cx = math.ceil((offsetX + drawX) * 4) / 4
+		local cy = math.ceil((offsetY + drawY) * 4) / 4
+		local srcX = splitCrop and splitCrop.srcX or 0
+		local srcW = splitCrop and splitCrop.srcW or page.Image.Width
+		local srcH = splitCrop and splitCrop.srcH or page.Image.Height
+		local halfScrW, halfScrH = vp:screenSize(srcW / 2, srcH / 2, zoom)
+		Graphics.fillRect(cx - halfScrW, cx + halfScrW, cy - halfScrH, cy + halfScrH, COLOR_BLACK)
+		Graphics.drawImageExtended(cx, cy, page.Image.e, srcX, 0, srcW, srcH, angle, zoom, zoom)
 	end
 end
 
-local PI = math.pi
+local function drawPagePlaceholder(page, cx, cy)
+	if page.LoadError then
+		local errText = "Error: " .. tostring(page.LoadError)
+		local hintText = "Tap top-right Refresh to retry"
+		Font.print(FONT16, cx - Font.getTextWidth(FONT16, errText) / 2, cy - 16, errText, COLOR_CRIMSON)
+		Font.print(FONT16, cx - Font.getTextWidth(FONT16, hintText) / 2, cy + 10, hintText, COLOR_SUBFONT)
+	else
+		local pct = Threads.getProgress(page)
+		local loading = Language[Settings.Language].READER.LOADING_PAGE .. string.sub("...", 1, math.ceil(Timer.getTime(GlobalTimer) / 250) % 4)
+		Font.print(FONT16, cx - Font.getTextWidth(FONT16, loading) / 2, cy - 10, loading, COLOR_FONT)
+		Graphics.fillEmptyRect(cx - 52, cx + 53, cy + 20, cy + 32, COLOR_FONT)
+		Graphics.fillRect(cx - 50, cx - 50 + 100 * pct, cy + 22, cy + 29, COLOR_FONT)
+	end
+end
 
 function Reader.draw()
 	Screen.clear(COLOR_BACK)
@@ -1404,113 +1484,52 @@ function Reader.draw()
 		Font.print(FONT16, 480 - Font.getTextWidth(FONT16, chapter_name) / 2, 264, chapter_name, COLOR_FONT)
 		Font.print(FONT16, 480 - Font.getTextWidth(FONT16, prepare_message) / 2, 284, prepare_message, COLOR_FONT)
 	elseif currentState == STATE_READING then
-		local o = readDirection == "LEFT" and {1, -1, 0} or {-1, 1, 0}
-		for j = 1, #o do
-			local i = o[j]
-			local page = allPages[allPages.Page + i]
-			if page and page.Image then
-				if type(page.Image.e or page.Image) == "table" and page.Image.Parts then
-					local vAngle = getVerticalAngle(orientation)
-					for k = 1, page.Image.Parts do
-						if page.Image[k] and page.Image[k].e then
-							local Height = page.Image[k].Height or Graphics.getImageHeight(page.Image[k].e)
-							local sliceW = page.Image[k].Width or page.Width
-							if orientation == "Horizontal" then
-								local x = math.ceil((currentPageOffset.x + page.x) * 4) / 4
-								local y = currentPageOffset.y + page.y + (k - 1) * page.Image.SliceHeight * page.Zoom - page.Height / 2 * page.Zoom + Height / 2 * page.Zoom
-								local halfH = Height / 2 * page.Zoom
-								if y + halfH >= 0 and y - halfH <= 544 then
-									Graphics.fillRect(x - page.Width / 2 * page.Zoom, x + page.Width / 2 * page.Zoom, y - halfH, y + halfH, COLOR_BLACK)
-									Graphics.drawImageExtended(x, y, page.Image[k].e, 0, 0, sliceW, Height, 0, page.Zoom, page.Zoom)
-								end
-							elseif isVerticalOrientation(orientation) then
-								local x = math.ceil((currentPageOffset.x + page.x) * 4) / 4 - (k - 1) * page.Image.SliceHeight * page.Zoom + page.Height / 2 * page.Zoom - Height / 2 * page.Zoom
-								local y = currentPageOffset.y + page.y
-								local halfH = Height / 2 * page.Zoom
-								if x + halfH >= 0 and x - halfH <= 960 then
-									Graphics.fillRect(x - halfH, x + halfH, y - page.Width / 2 * page.Zoom, y + page.Width / 2 * page.Zoom, COLOR_BLACK)
-									Graphics.drawImageExtended(x, y, page.Image[k].e, 0, 0, sliceW, Height, vAngle, page.Zoom, page.Zoom)
-								end
-							end
-						else
-							if orientation == "Horizontal" then
-								local loading = Language[Settings.Language].READER.LOADING_SEGMENT .. string.sub("...", 1, math.ceil(Timer.getTime(GlobalTimer) / 250) % 4)
-								local Width = Font.getTextWidth(FONT16, loading)
-								Font.print(FONT16, currentPageOffset.x + (is_down and 0 or 960 * i) + 480 - Width / 2, currentPageOffset.y + page.y + (k - 1) * page.Image.SliceHeight * page.Zoom - page.Height / 2 * page.Zoom + 10 * page.Zoom, loading, COLOR_FONT)
-							elseif isVerticalOrientation(orientation) then
-								local loading = Language[Settings.Language].READER.LOADING_SEGMENT .. string.sub("...", 1, math.ceil(Timer.getTime(GlobalTimer) / 250) % 4)
-								local Width = Font.getTextWidth(FONT16, loading)
-								Font.print(FONT16, currentPageOffset.x - Width + page.x - ((k - 1) * page.Image.SliceHeight * page.Zoom - page.Height / 2 * page.Zoom + 10 * page.Zoom), currentPageOffset.y + 272 + (is_down and 0 or 544 * i), loading, COLOR_FONT)
-							end
-						end
-					end
-				else
-					local vAngle = getVerticalAngle(orientation)
-					if type(page.Image.e or page.Image) == "table" then
-						local all_delay = 0
-						for k = 1, #page.Image do
-							all_delay = all_delay + (page.Image[k].Delay or 0)
-						end
-						local frame = 1
-						if all_delay > 0 then
-							local anim_timer = Timer.getTime(GlobalTimer) % all_delay
-							for k = 1, #page.Image do
-								if anim_timer > (page.Image[k].Delay or 0) then
-									frame = frame + 1
-									anim_timer = anim_timer - (page.Image[k].Delay or 0)
-								else
-									break
-								end
-							end
-						end
-						if page.Image[frame] and page.Image[frame].Image and page.Image[frame].Image.e then
-							local x, y = math.ceil((currentPageOffset.x + page.x) * 4) / 4, math.ceil((currentPageOffset.y + page.y) * 4) / 4
-							if orientation == "Horizontal" then
-								Graphics.fillRect(x - page.Width / 2 * page.Zoom, x + page.Width / 2 * page.Zoom, y - page.Height / 2 * page.Zoom, y + page.Height / 2 * page.Zoom, COLOR_BLACK)
-								Graphics.drawImageExtended(x, y, page.Image[frame].Image.e, 0, 0, page.Width, page.Height, 0, page.Zoom, page.Zoom)
-							elseif isVerticalOrientation(orientation) then
-								Graphics.fillRect(x - page.Height / 2 * page.Zoom, x + page.Height / 2 * page.Zoom, y - page.Width / 2 * page.Zoom, y + page.Width / 2 * page.Zoom, COLOR_BLACK)
-								Graphics.drawImageExtended(x, y, page.Image[frame].Image.e, 0, 0, page.Width, page.Height, vAngle, page.Zoom, page.Zoom)
-							end
-						end
+		if isContinuousWebtoon() then
+			local firstIdx, lastIdx = RV.Webtoon.getVisibleRange(allPages, allPages.Count, stripPos, vp.viewH, stripZoom, 96)
+			for i = firstIdx, lastIdx do
+				local page = allPages[i]
+				if page and page.stripTop ~= nil and page.stripH ~= nil then
+					local pageMid = page.stripTop + page.stripH / 2
+					local relS = (pageMid - stripPos) * stripZoom
+					local cx = 480 + vp.vX * relS + vp.uX * stripPanCross
+					local cy = 272 + vp.vY * relS + vp.uY * stripPanCross
+					if page.Image then
+						local effZoom = (page.stripBaseZoom or 1) * stripZoom
+						drawPageTexture(page, cx, cy, effZoom, vp.angle, 0, 0, nil)
 					else
-						local x, y = math.ceil((currentPageOffset.x + page.x) * 4) / 4, math.ceil((currentPageOffset.y + page.y) * 4) / 4
-						if orientation == "Horizontal" then
-							Graphics.fillRect(x - page.Width / 2 * page.Zoom, x + page.Width / 2 * page.Zoom, y - page.Height / 2 * page.Zoom, y + page.Height / 2 * page.Zoom, COLOR_BLACK)
-							Graphics.drawImageExtended(x, y, page.Image.e, 0, 0, page.Width, page.Height, 0, page.Zoom, page.Zoom)
-						elseif isVerticalOrientation(orientation) then
-							Graphics.fillRect(x - page.Height / 2 * page.Zoom, x + page.Height / 2 * page.Zoom, y - page.Width / 2 * page.Zoom, y + page.Width / 2 * page.Zoom, COLOR_BLACK)
-							Graphics.drawImageExtended(x, y, page.Image.e, 0, 0, page.Width, page.Height, vAngle, page.Zoom, page.Zoom)
-						end
-					end
-				end
-			elseif page then
-				if page.LoadError then
-					local errText = "Error: " .. tostring(page.LoadError)
-					local hintText = "Tap top-right Refresh to retry"
-					local w1 = Font.getTextWidth(FONT16, errText)
-					local w2 = Font.getTextWidth(FONT16, hintText)
-					local cx = 480 + currentPageOffset.x + (orientation == "Horizontal" and (is_down and 0 or 960 * i) or (is_down and -960 * i or 0))
-					local cy = 272 + currentPageOffset.y + (orientation == "Horizontal" and (is_down and 544 * i or 0) or (is_down and 0 or 544 * i))
-					Font.print(FONT16, cx - w1 / 2, cy - 16, errText, COLOR_CRIMSON)
-					Font.print(FONT16, cx - w2 / 2, cy + 10, hintText, COLOR_SUBFONT)
-				else
-					local precentage = Threads.getProgress(page)
-					local loading = Language[Settings.Language].READER.LOADING_PAGE .. string.sub("...", 1, math.ceil(Timer.getTime(GlobalTimer) / 250) % 4)
-					local Width = Font.getTextWidth(FONT16, loading)
-					if orientation == "Horizontal" then
-						Font.print(FONT16, currentPageOffset.x + 960 * (is_down and 0 or i) + 480 - Width / 2, 272 + currentPageOffset.y + 544 * (is_down and i or 0) - 10, loading, COLOR_FONT)
-						Graphics.fillEmptyRect(currentPageOffset.x + 960 * (is_down and 0 or i) + 480 - 52, currentPageOffset.x + 960 * (is_down and 0 or i) + 480 + 53, 272 + currentPageOffset.y + 544 * (is_down and i or 0) + 20, 272 + currentPageOffset.y + 544 * (is_down and i or 0) + 32, COLOR_FONT)
-						Graphics.fillRect(currentPageOffset.x + 960 * (is_down and 0 or i) + 480 - 50, currentPageOffset.x + 960 * (is_down and 0 or i) + 480 - 50 + 100 * precentage, 272 + currentPageOffset.y + 544 * (is_down and i or 0) + 22, 272 + currentPageOffset.y + 544 * (is_down and i or 0) + 29, COLOR_FONT)
-					elseif isVerticalOrientation(orientation) then
-						local vOffsetX = 960 * (is_down and -i or 0)
-						Font.print(FONT16, 960 / 2 - Width / 2 + currentPageOffset.x + vOffsetX, 272 + currentPageOffset.y + 544 * (is_down and 0 or i) - 10, loading, COLOR_FONT)
-						Graphics.fillEmptyRect(currentPageOffset.x + vOffsetX + 480 - 52, currentPageOffset.x + vOffsetX + 480 + 53, 272 + currentPageOffset.y + 544 * (is_down and 0 or i) + 20, 272 + currentPageOffset.y + 544 * (is_down and 0 or i) + 32, COLOR_FONT)
-						Graphics.fillRect(currentPageOffset.x + vOffsetX + 480 - 50, currentPageOffset.x + vOffsetX + 480 - 50 + 100 * precentage, 272 + currentPageOffset.y + 544 * (is_down and 0 or i) + 22, 272 + currentPageOffset.y + 544 * (is_down and 0 or i) + 29, COLOR_FONT)
+						drawPagePlaceholder(page, cx, cy)
 					end
 				end
 			end
+		elseif isDoublePageMode() and spreadState then
+			local lp = allPages[spreadState.leftIdx]
+			local rp = allPages[spreadState.rightIdx]
+			if lp and rp and lp.Image and rp.Image then
+				local z = spreadState.Zoom
+				local leftCenterX = spreadState.x - (spreadState.combinedW / 2 - spreadState.leftNormW / 2) * z
+				local rightCenterX = spreadState.x + (spreadState.combinedW / 2 - spreadState.rightNormW / 2) * z
+				drawPageTexture(lp, leftCenterX, spreadState.y, z * spreadState.leftZoomFactor, 0, currentPageOffset.x, currentPageOffset.y, nil)
+				drawPageTexture(rp, rightCenterX, spreadState.y, z * spreadState.rightZoomFactor, 0, currentPageOffset.x, currentPageOffset.y, nil)
+			end
+		else
+			local drawOrder = readDirection == "LEFT" and {1, -1, 0} or {-1, 1, 0}
+			for j = 1, #drawOrder do
+				local slot = drawOrder[j]
+				local page = allPages[allPages.Page + slot]
+				if page and page.Image and page.Zoom then
+					local splitCrop = nil
+					if slot == 0 and isAutoSplitActive(page) then
+						splitCrop = RV.Spread.computeSplitHalf(page.Image.Width, page.Image.Height, page.subHalf or 1, readDirection)
+					end
+					drawPageTexture(page, page.x, page.y, page.Zoom, vp.angle, currentPageOffset.x, currentPageOffset.y, splitCrop)
+				elseif page then
+					local cx = 480 + currentPageOffset.x + (vp.pageAxis == "x" and (slot * vp.pageStepSign * 960) or 0)
+					local cy = 272 + currentPageOffset.y + (vp.pageAxis == "y" and (slot * vp.pageStepSign * 544) or 0)
+					drawPagePlaceholder(page, cx, cy)
+				end
+			end
 		end
+
 		-- Visual comfort filter overlay (Dim / Sepia / Invert tint)
 		if Settings.ReaderFilter == "Dim" then
 			Graphics.fillRect(0, 960, 0, 544, Color.new(0, 0, 0, 90))
@@ -1519,10 +1538,25 @@ function Reader.draw()
 		elseif Settings.ReaderFilter == "Invert" then
 			Graphics.fillRect(0, 960, 0, 544, Color.new(15, 18, 28, 120))
 		end
+
+		-- Reader HUD counter
 		if allPages.Page <= (allPages.Count or 0) and allPages.Page > 0 then
-			local Counter = allPages.Page .. "/" .. allPages.Count
-			if readDirection == "LEFT" then
-				Counter = (allPages.Count - allPages.Page + 1) .. "/" .. allPages.Count
+			local Counter
+			if isDoublePageMode() then
+				local sp = getActiveSpread(allPages.Page)
+				if sp and sp.isPair then
+					Counter = sp.logicalStart .. "-" .. sp.logicalEnd .. "/" .. allPages.Count
+				elseif sp then
+					Counter = sp.logicalStart .. "/" .. allPages.Count
+				end
+			end
+			if not Counter then
+				local logicalNum = (readDirection == "LEFT") and (allPages.Count - allPages.Page + 1) or allPages.Page
+				Counter = logicalNum .. "/" .. allPages.Count
+				local curP = allPages[allPages.Page]
+				if isAutoSplitActive(curP) then
+					Counter = Counter .. " (" .. (curP.subHalf or 1) .. "/2)"
+				end
 			end
 			if Settings.ShowStatusBar and getTime then
 				local hh, mm = getTime()
@@ -1534,6 +1568,8 @@ function Reader.draw()
 			Font.print(FONT16, 970 - Width, counterShift, Counter, COLOR_WHITE)
 		end
 	end
+
+	-- Reader ContextMenu overlay
 	if MenuFade > 0 then
 		local BACK_COLOR = Color.new(0, 0, 0, 255 * MenuFade)
 		local GRAY_COLOR = Color.new(128, 128, 128, 255 * MenuFade)
@@ -1541,51 +1577,32 @@ function Reader.draw()
 		Graphics.fillRect(88, 960 - 88 - 32 - 24 - 32, 0, 80 * MenuFade, BACK_COLOR)
 		Graphics.fillRect(0, 960, 544 - 80 * MenuFade, 544, BACK_COLOR)
 		if currentState == STATE_READING then
-			local current_page = allPages.Page
-			current_page = math.max(1, math.min(current_page, allPages.Count))
-			local point = 0
-			if allPages.Count == 1 then
-				point = 560
-			else
-				point = ((current_page - 1) * 560 / (allPages.Count - 1))
-			end
-			if readDirection == "LEFT" then
-				Graphics.fillRect(200, 760, 544 - 80 * MenuFade + 39, 544 - 80 * MenuFade + 41, BLUE_COLOR)
-				Graphics.fillRect(200, 200 + point, 544 - 80 * MenuFade + 39, 544 - 80 * MenuFade + 41, GRAY_COLOR)
-				Graphics.drawImage(200 + point - 6, 544 - 80 * MenuFade + 40 - 6, CircleIcon.e, BLUE_COLOR)
-				current_page = (allPages.Count - allPages.Page + 1)
-				current_page = math.max(1, math.min(current_page, allPages.Count))
-				Font.print(FONT26, 180 - Font.getTextWidth(FONT26, allPages.Count), 544 - 80 * MenuFade + 23, allPages.Count, COLOR_WHITE)
-				Font.print(FONT26, 780, 544 - 80 * MenuFade + 23, current_page, COLOR_WHITE)
-			elseif isVerticalOrientation(orientation) and is_down then
-				if allPages.Count == 1 then
-					point = 560
-				else
-					point = (((allPages.Count - current_page + 1) - 1) * 560 / (allPages.Count - 1))
+			local curP = math.max(1, math.min(allPages.Page, allPages.Count))
+			local point = allPages.Count == 1 and 560 or ((curP - 1) * 560 / (allPages.Count - 1))
+			local revSeek = vp:isSeekbarReversed()
+			if revSeek then
+				if readDirection ~= "LEFT" and allPages.Count > 1 then
+					point = ((allPages.Count - curP) * 560 / (allPages.Count - 1))
 				end
 				Graphics.fillRect(200, 760, 544 - 80 * MenuFade + 39, 544 - 80 * MenuFade + 41, BLUE_COLOR)
 				Graphics.fillRect(200, 200 + point, 544 - 80 * MenuFade + 39, 544 - 80 * MenuFade + 41, GRAY_COLOR)
 				Graphics.drawImage(200 + point - 6, 544 - 80 * MenuFade + 40 - 6, CircleIcon.e, BLUE_COLOR)
+				local dispPage = readDirection == "LEFT" and math.max(1, math.min(allPages.Count - allPages.Page + 1, allPages.Count)) or curP
 				Font.print(FONT26, 180 - Font.getTextWidth(FONT26, allPages.Count), 544 - 80 * MenuFade + 23, allPages.Count, COLOR_WHITE)
-				Font.print(FONT26, 780, 544 - 80 * MenuFade + 23, current_page, COLOR_WHITE)
+				Font.print(FONT26, 780, 544 - 80 * MenuFade + 23, dispPage, COLOR_WHITE)
 			else
 				Graphics.fillRect(200, 760, 544 - 80 * MenuFade + 39, 544 - 80 * MenuFade + 41, GRAY_COLOR)
 				Graphics.fillRect(200, 200 + point, 544 - 80 * MenuFade + 39, 544 - 80 * MenuFade + 41, BLUE_COLOR)
 				Graphics.drawImage(200 + point - 6, 544 - 80 * MenuFade + 40 - 6, CircleIcon.e, BLUE_COLOR)
-				Font.print(FONT26, 180 - Font.getTextWidth(FONT26, current_page), 544 - 80 * MenuFade + 23, current_page, COLOR_WHITE)
+				Font.print(FONT26, 180 - Font.getTextWidth(FONT26, curP), 544 - 80 * MenuFade + 23, curP, COLOR_WHITE)
 				Font.print(FONT26, 780, 544 - 80 * MenuFade + 23, allPages.Count, COLOR_WHITE)
 			end
 		end
-		if currentChapterNumber > 1 and not (orientation == "Vertical" and is_down or readDirection == "LEFT") or currentChapterNumber < #Chapters and (orientation == "Vertical" and is_down or readDirection == "LEFT") then
-			Graphics.drawImage(32, 544 - 80 * MenuFade + 40 - 12, leftArrowIcon.e, COLOR_WHITE)
-		else
-			Graphics.drawImage(32, 544 - 80 * MenuFade + 40 - 12, leftArrowIcon.e, COLOR_GRAY)
-		end
-		if currentChapterNumber < #Chapters and not (orientation == "Vertical" and is_down or readDirection == "LEFT") or currentChapterNumber > 1 and (orientation == "Vertical" and is_down or readDirection == "LEFT") then
-			Graphics.drawImage(960 - 32 - 24, 544 - 80 * MenuFade + 40 - 12, rightArrowIcon.e, COLOR_WHITE)
-		else
-			Graphics.drawImage(960 - 32 - 24, 544 - 80 * MenuFade + 40 - 12, rightArrowIcon.e, COLOR_GRAY)
-		end
+		local revCh = vp:isSeekbarReversed()
+		local leftEnabled = revCh and (currentChapterNumber < #Chapters) or (currentChapterNumber > 1)
+		local rightEnabled = revCh and (currentChapterNumber > 1) or (currentChapterNumber < #Chapters)
+		Graphics.drawImage(32, 544 - 80 * MenuFade + 40 - 12, leftArrowIcon.e, leftEnabled and COLOR_WHITE or COLOR_GRAY)
+		Graphics.drawImage(960 - 32 - 24, 544 - 80 * MenuFade + 40 - 12, rightArrowIcon.e, rightEnabled and COLOR_WHITE or COLOR_GRAY)
 		if Chapters[currentChapterNumber] then
 			local manga_name = Chapters[currentChapterNumber].Manga.Name or ""
 			local chapter_name = Chapters[currentChapterNumber].Name or ""
@@ -1628,19 +1645,40 @@ function Reader.draw()
 	end
 end
 
+--------------------------------------------------------------------------------
+-- Chapter & Settings Lifecycle
+--------------------------------------------------------------------------------
+
+local function applyEffectiveSettings(manga)
+	local cs = manga and CuSettings.load(manga) or nil
+	readDirection = (cs and cs.ReaderDirection ~= "Default") and cs.ReaderDirection or Settings.ReaderDirection
+	is_down = (readDirection == "DOWN")
+	orientation = (cs and cs.Orientation ~= "Default") and cs.Orientation or Settings.Orientation
+	autozoom = (cs and cs.ZoomReader ~= "Default") and cs.ZoomReader or Settings.ZoomReader
+	webtoonEnabled = (cs and cs.WebtoonScroll ~= "Default") and cs.WebtoonScroll or (Settings.WebtoonScroll ~= false)
+	doublePageEnabled = (cs and cs.DoublePage ~= "Default") and cs.DoublePage or (Settings.DoublePage == true)
+	splitWideEnabled = (cs and cs.SplitWideSpreads ~= "Default") and cs.SplitWideSpreads or (Settings.SplitWideSpreads == true)
+	vp = RV.create(orientation, readDirection)
+end
+
 function Reader.loadChapter(chapter)
 	currentState = STATE_LOADING
 	gestureZoom = false
+	stripGestureZoom = false
+	spreadState = nil
 	currentPageOffset.x = 0
 	currentPageOffset.y = 0
 	velX, velY = 0, 0
-	-- Free all previous chapter textures and cancel active tasks (prevents VRAM leak!)
+	stripVel = 0
+	stripZoom = 1
+	stripPanCross = 0
+	stripBoundaryPull = 0
 	for i = 1, #allPages do
 		deletePageImage(i)
 	end
 	if not Chapters[chapter] then
 		Console.error("Error loading chapter")
-		exit()
+		saveBookmarkAndExit()
 		return
 	end
 	if Chapters and Chapters[currentChapterNumber] then
@@ -1659,22 +1697,21 @@ function Reader.loadChapter(chapter)
 	end
 	Timer.reset(chapterNameTickerTimer)
 	Timer.reset(mangaNameTickerTimer)
+	Timer.reset(frameTimer)
 end
 
 function Reader.updateSettings()
 	gestureZoom = false
+	stripGestureZoom = false
+	spreadState = nil
 	currentPageOffset.x = 0
 	currentPageOffset.y = 0
 	velX, velY = 0, 0
-	local settings = Chapters[1] and CuSettings.load(Chapters[1].Manga)
 	local old_read_dir = readDirection
-	if settings then
-		readDirection = settings.ReaderDirection == "Default" and Settings.ReaderDirection or settings.ReaderDirection
-		is_down = readDirection == "DOWN"
-		orientation = settings.Orientation == "Default" and Settings.Orientation or settings.Orientation
-		autozoom = settings.ZoomReader == "Default" and Settings.ZoomReader or settings.ZoomReader
+	if Chapters[1] then
+		applyEffectiveSettings(Chapters[1].Manga)
 	end
-	if old_read_dir == "LEFT" and readDirection ~= old_read_dir or (old_read_dir == "RIGHT" or old_read_dir == "DOWN") and readDirection == "LEFT" then
+	if (old_read_dir == "LEFT" and readDirection ~= old_read_dir) or ((old_read_dir == "RIGHT" or old_read_dir == "DOWN") and readDirection == "LEFT") then
 		if allPages and allPages.Count and allPages.Page and allPages.PrevPage then
 			local i, j = 1, allPages.Count
 			while i < j do
@@ -1706,13 +1743,7 @@ function Reader.load(chapters, num)
 		AppMode = MENU
 		return
 	end
-	local settings = CuSettings.load(chapters[num].Manga)
-	if settings then
-		readDirection = settings.ReaderDirection == "Default" and Settings.ReaderDirection or settings.ReaderDirection
-		is_down = readDirection == "DOWN"
-		orientation = settings.Orientation == "Default" and Settings.Orientation or settings.Orientation
-		autozoom = settings.ZoomReader == "Default" and Settings.ZoomReader or settings.ZoomReader
-	end
+	applyEffectiveSettings(chapters[num].Manga)
 	Chapters = chapters
 	startPage = Cache.getBookmark(chapters[num])
 	if startPage == true or startPage == nil then

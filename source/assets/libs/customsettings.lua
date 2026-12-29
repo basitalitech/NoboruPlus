@@ -8,6 +8,7 @@ local doesFileExist = System.doesFileExist
 local VALID_ORIENTATION = { Default = true, Horizontal = true, Vertical = true, Vertical270 = true }
 local VALID_DIRECTION = { Default = true, RIGHT = true, LEFT = true, DOWN = true }
 local VALID_ZOOM = { Default = true, Smart = true, Width = true, Height = true }
+local VALID_TRISTATE = { Default = true, [true] = true, [false] = true }
 
 local function getKey(manga)
 	if not manga then
@@ -48,7 +49,10 @@ local function makeDefaults()
 	return {
 		Orientation = "Default",
 		ReaderDirection = "Default",
-		ZoomReader = "Default"
+		ZoomReader = "Default",
+		WebtoonScroll = "Default",
+		DoublePage = "Default",
+		SplitWideSpreads = "Default"
 	}
 end
 
@@ -89,6 +93,15 @@ function CuSettings.load(manga)
 		if VALID_ZOOM[loaded.ZoomReader] then
 			settings.ZoomReader = loaded.ZoomReader
 		end
+		if VALID_TRISTATE[loaded.WebtoonScroll] then
+			settings.WebtoonScroll = loaded.WebtoonScroll
+		end
+		if VALID_TRISTATE[loaded.DoublePage] then
+			settings.DoublePage = loaded.DoublePage
+		end
+		if VALID_TRISTATE[loaded.SplitWideSpreads] then
+			settings.SplitWideSpreads = loaded.SplitWideSpreads
+		end
 	end
 	customSettings[key] = settings
 	return settings
@@ -128,6 +141,33 @@ function CuSettings.changeZoom(manga)
 	local s = CuSettings.load(manga)
 	local key = getKey(manga)
 	s.ZoomReader = table.next(s.ZoomReader, { "Smart", "Width", "Height", "Default" })
+	if resetToDefault(manga, key) then
+		save(manga, key)
+	end
+end
+
+function CuSettings.changeWebtoonScroll(manga)
+	local s = CuSettings.load(manga)
+	local key = getKey(manga)
+	s.WebtoonScroll = table.next(s.WebtoonScroll, { true, false, "Default" })
+	if resetToDefault(manga, key) then
+		save(manga, key)
+	end
+end
+
+function CuSettings.changeDoublePage(manga)
+	local s = CuSettings.load(manga)
+	local key = getKey(manga)
+	s.DoublePage = table.next(s.DoublePage, { true, false, "Default" })
+	if resetToDefault(manga, key) then
+		save(manga, key)
+	end
+end
+
+function CuSettings.changeSplitWideSpreads(manga)
+	local s = CuSettings.load(manga)
+	local key = getKey(manga)
+	s.SplitWideSpreads = table.next(s.SplitWideSpreads, { true, false, "Default" })
 	if resetToDefault(manga, key) then
 		save(manga, key)
 	end

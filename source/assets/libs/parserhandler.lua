@@ -373,9 +373,62 @@ function ParserManager.resolvePageAndDownload(parserID, link, destPath, onComple
 	uniques[key] = T
 end
 
+DEFAULT_PARSER_REPO_URL = "https://api.github.com/repos/basitalitech/NoboruPlus-parsers/contents/parsers"
+
+local PARSERS_MANIFEST_PATH = DATA_ROOT .. "parsers_manifest.ini"
+
+---Parses a manifest.json or GitHub Contents API response into normalized parser entries.
+---Filters out non-.lua files, template files (_*.lua), and user-reserved local_*.lua files.
+---@param raw string
+---@return table entries, string|nil err
+function ParserManager._parseManifestEntries(raw)
+	local parsed, jsonErr = JSON.decode(raw or "")
+	if type(parsed) ~= "table" then
+		return {}, tostring(jsonErr or "Invalid JSON")
+	end
+	local list = type(parsed.parsers) == "table" and parsed.parsers or parsed
+	local entries = {}
+	for i = 1, #list do
+		local item = list[i]
+		if type(item) == "table" and type(item.name) == "string" then
+			local lowerName = item.name:lower()
+			if lowerName:find("%.lua$") and not lowerName:find("^_") and not lowerName:find("^local_") and not item.name:find("[/\\]") then
+				local dlUrl = item.download_url or item.url
+				if type(dlUrl) == "string" and dlUrl:find("^https?://") then
+					entries[#entries + 1] = {
+						name = item.name,
+						url = dlUrl,
+						sha = type(item.sha) == "string" and item.sha or nil,
+						version = item.version
+					}
+				end
+			end
+		end
+	end
+	return entries, nil
+end
+
+---Determines whether a remote parser entry needs downloading based on local manifest state
+function ParserManager._needsUpdate(entry, managedEntry, fileExists)
+	if not fileExists then
+		return true
+	end
+	if type(managedEntry) ~= "table" then
+		return true
+	end
+	if entry.sha and managedEntry.sha then
+		return entry.sha ~= managedEntry.sha
+	end
+	if entry.version ~= nil and managedEntry.version ~= nil then
+		return tostring(entry.version) ~= tostring(managedEntry.version)
+	end
+	return true
+end
+
 ---@param Table table
 ---@param Insert boolean
----Non-destructively updates parsers from Settings.ParserRepoURL (supports manifest.json or GitHub Contents API)
+---Non-destructively syncs parsers from Settings.ParserRepoURL with incremental SHA/version diffing
+---and guaranteed preservation of local user parsers
 function ParserManager.updateParserList(Table, Insert)
 	if uniques["UpdateParsers"] then
 		return
@@ -387,7 +440,7 @@ function ParserManager.updateParserList(Table, Insert)
 				Notifications.push(Language[Settings.Language].SETTINGS.NoConnection)
 				return
 			end
-			local repoUrl = Settings.ParserRepoURL or "https://api.github.com/repos/basitalitech/NoboruPlus-parsers/contents/parsers"
+			local repoUrl = (Settings.ParserRepoURL and Settings.ParserRepoURL ~= "") and Settings.ParserRepoURL or DEFAULT_PARSER_REPO_URL
 			local file = {}
 			Threads.insertTask(
 				file,
@@ -407,62 +460,78 @@ function ParserManager.updateParserList(Table, Insert)
 				Notifications.push("Parser update failed: no response (existing parsers kept)", 2500)
 				return
 			end
-			local parsed, jsonErr = JSON.decode(raw)
-			local entries = {}
-			if type(parsed) == "table" then
-				local list = type(parsed.parsers) == "table" and parsed.parsers or parsed
-				for i = 1, #list do
-					local item = list[i]
-					if type(item) == "table" and type(item.name) == "string" and item.name:lower():find("%.lua$") then
-						local dlUrl = item.download_url or item.url
-						if type(dlUrl) == "string" and dlUrl:find("^https?://") then
-							entries[#entries + 1] = { name = item.name, url = dlUrl }
-						end
-					end
-				end
-			else
-				Console.error("Parser repo JSON error: " .. tostring(jsonErr))
+			local entries, parseErr = ParserManager._parseManifestEntries(raw)
+			if parseErr then
+				Console.error("Parser repo JSON error: " .. tostring(parseErr))
 			end
 			if #entries == 0 then
 				Notifications.push("No valid parsers found at repo URL (existing parsers kept)", 2500)
 				return
 			end
+
+			local manifestState = Storage.loadTableSafe(
+				PARSERS_MANIFEST_PATH,
+				{ managed = {} },
+				function(r)
+					if r:find("^%s*return%s") then
+						return r
+					end
+					return "return " .. r
+				end
+			)
+			if type(manifestState) ~= "table" or type(manifestState.managed) ~= "table" then
+				manifestState = { managed = {} }
+			end
+
 			local updatedCount = 0
+			local upToDateCount = 0
 			local failedCount = 0
+
 			for i = 1, #entries do
 				local entry = entries[i]
-				local tmpRel = "parsers/" .. entry.name .. ".tmp"
-				local tmpAbs = DATA_ROOT .. tmpRel
 				local finalAbs = DATA_ROOT .. "parsers/" .. entry.name
-				Threads.addTask(
-					entry.url,
-					{
-						Type = "FileDownload",
-						Link = entry.url,
-						Path = tmpRel
-					}
-				)
-				while Threads.check(entry.url) do
-					coroutine.yield(false)
-				end
-				if doesFileExist(tmpAbs) then
-					local suc, err = pcall(dofile, tmpAbs)
-					if suc then
-						if doesFileExist(finalAbs) then
-							deleteFile(finalAbs)
-						end
-						renameFile(tmpAbs, finalAbs)
-						updatedCount = updatedCount + 1
-					else
-						deleteFile(tmpAbs)
-						failedCount = failedCount + 1
-						Console.error("Skipped broken parser " .. entry.name .. ": " .. tostring(err))
-					end
+				local exists = doesFileExist(finalAbs)
+				if not ParserManager._needsUpdate(entry, manifestState.managed[entry.name], exists) then
+					upToDateCount = upToDateCount + 1
 				else
-					failedCount = failedCount + 1
+					local tmpRel = "parsers/" .. entry.name .. ".tmp"
+					local tmpAbs = DATA_ROOT .. tmpRel
+					Threads.addTask(
+						entry.url,
+						{
+							Type = "FileDownload",
+							Link = entry.url,
+							Path = tmpRel
+						}
+					)
+					while Threads.check(entry.url) do
+						coroutine.yield(false)
+					end
+					if doesFileExist(tmpAbs) then
+						local suc, err = pcall(dofile, tmpAbs)
+						if suc then
+							if doesFileExist(finalAbs) then
+								deleteFile(finalAbs)
+							end
+							renameFile(tmpAbs, finalAbs)
+							manifestState.managed[entry.name] = {
+								sha = entry.sha,
+								version = entry.version
+							}
+							updatedCount = updatedCount + 1
+						else
+							deleteFile(tmpAbs)
+							failedCount = failedCount + 1
+							Console.error("Skipped broken parser " .. entry.name .. ": " .. tostring(err))
+						end
+					else
+						failedCount = failedCount + 1
+					end
 				end
 			end
-			Notifications.push(string.format("Parsers updated: %d ok, %d failed", updatedCount, failedCount), 2000)
+
+			Storage.saveTableAtomic(PARSERS_MANIFEST_PATH, manifestState, "return ", true)
+			Notifications.push(string.format("Parsers: %d updated, %d up-to-date, %d failed", updatedCount, upToDateCount, failedCount), 2500)
 		end,
 		Table = "UpdateParsers"
 	}

@@ -22,6 +22,7 @@ loadlib("customcovers")
 loadlib("catalogmodes")
 loadlib("changes")
 loadlib("conmessage")
+loadlib("confirm")
 loadlib("selector")
 loadlib("console")
 loadlib("language")
@@ -40,8 +41,11 @@ loadlib("menu")
 loadlib("panel")
 loadlib("notifications")
 loadlib("debug")
+loadlib("chdownloader")
+loadlib("importer")
 loadlib("chsaver")
 loadlib("cache")
+loadlib("reader_viewport")
 loadlib("reader")
 loadlib("import")
 loadlib("parserchecker")
@@ -214,6 +218,14 @@ local function input()
 
 	Debug.input()
 
+	if ConfirmModal.isActive() then
+		ConfirmModal.input(oldPad, pad, oldTouch, touch)
+		if not ConfirmModal.isActive() then
+			is_touch_locked = true
+		end
+		return
+	end
+
 	if Changes.isActive() then
 		if touch.x or pad ~= 0 then
 			oldPad = Changes.close(pad) or 0
@@ -267,6 +279,7 @@ local function update()
 		ChapterSaver.update()
 		ConnectMessage.update()
 		Changes.update()
+		ConfirmModal.update()
 	end
 	if fade > 0 then
 		fade = fade - fade / 8
@@ -317,6 +330,7 @@ local function draw()
 	end
 	Notifications.draw()
 	Panel.draw()
+	ConfirmModal.draw()
 	Debug.draw()
 	Graphics.termBlend()
 	Screen.flip()

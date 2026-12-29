@@ -23,8 +23,8 @@ local DEFAULT_MAX_EXTRA_MENU_WIDTH = 512
 local EXTRA_MENU_NORMAL = {"DownloadAll", "DownloadUnread", "MarkAllRead", "RemoveAll", "CancelAll", "ClearBookmarks", "ResetCover"}
 local EXTRA_MENU_NORMAL_WITH_BROWSER = {"OpenMangaInBrowser", "DownloadAll", "DownloadUnread", "MarkAllRead", "RemoveAll", "CancelAll", "ClearBookmarks", "ResetCover"}
 local EXTRA_MENU_IMPORTED = {"MarkAllRead", "ClearBookmarks"}
-local EXTRA_MENU_READER = {"OpenInBrowser", "ReaderOrientation", "ReaderDirection", "ZoomReader", "SetPageAsCover", "DownloadImageToMemory"}
-local EXTRA_MENU_READER_IMPORTED = {"ReaderOrientation", "ReaderDirection", "ZoomReader", "SetPageAsCover", "DownloadImageToMemory"}
+local EXTRA_MENU_READER = {"OpenInBrowser", "ReaderOrientation", "ReaderDirection", "ZoomReader", "WebtoonScroll", "DoublePage", "SplitWideSpreads", "SetPageAsCover", "DownloadImageToMemory"}
+local EXTRA_MENU_READER_IMPORTED = {"ReaderOrientation", "ReaderDirection", "ZoomReader", "WebtoonScroll", "DoublePage", "SplitWideSpreads", "SetPageAsCover", "DownloadImageToMemory"}
 
 local fade = 0
 local oldFade = 1
@@ -111,7 +111,7 @@ function Extra.setChapters(manga, chapters, page)
 		end
 		extraSelector:resetSelected()
 		Timer.reset(fadeAnimationTimer)
-		extraMenuYDrawStart = 272 - #selectedExtraMenu * 80 / 2
+		extraMenuYDrawStart = math.max(0, 272 - #selectedExtraMenu * 80 / 2)
 		maxExtraMenuWidth = DEFAULT_MAX_EXTRA_MENU_WIDTH
 		for i = 1, #selectedExtraMenu do
 			local extraOptionTextWidth = Font.getTextWidth(BONT16, Language[Settings.Language].EXTRA[selectedExtraMenu[i]] or selectedExtraMenu[i]) + 40
@@ -200,15 +200,31 @@ local function pressOption(id)
 				Notifications.push("Marked all chapters as read")
 			end
 		elseif selectedExtraMenu[id] == "RemoveAll" then
-			ChapterSaver.stopList(chaptersList, true)
-			for i = 1, #chaptersList do
-				ChapterSaver.delete(chaptersList[i], true)
-			end
+			local listCopy = chaptersList
+			local cLang = Language[Settings.Language].CONFIRM
+			ConfirmModal.show(
+				cLang.REMOVE_ALL_CHAPTERS_TITLE,
+				cLang.REMOVE_ALL_CHAPTERS_MSG,
+				function()
+					ChapterSaver.stopList(listCopy, true)
+					for i = 1, #listCopy do
+						ChapterSaver.delete(listCopy[i], true)
+					end
+				end
+			)
 		elseif selectedExtraMenu[id] == "CancelAll" then
 			ChapterSaver.stopList(chaptersList, true)
 		elseif selectedExtraMenu[id] == "ClearBookmarks" then
-			Cache.clearBookmarks(selectedManga)
-			was_bookmarks_updated = true
+			local mangaCopy = selectedManga
+			local cLang = Language[Settings.Language].CONFIRM
+			ConfirmModal.show(
+				cLang.CLEAR_BOOKMARKS_TITLE,
+				cLang.CLEAR_BOOKMARKS_MSG,
+				function()
+					Cache.clearBookmarks(mangaCopy)
+					was_bookmarks_updated = true
+				end
+			)
 		elseif selectedExtraMenu[id] == "OpenInBrowser" then
 			local htmlPath = DATA_ROOT .. "temp/image.html"
 			local imgSrc = nil
@@ -249,6 +265,18 @@ local function pressOption(id)
 			customSettings = CuSettings.load(selectedManga)
 		elseif selectedExtraMenu[id] == "ZoomReader" then
 			CuSettings.changeZoom(selectedManga)
+			Reader.updateSettings()
+			customSettings = CuSettings.load(selectedManga)
+		elseif selectedExtraMenu[id] == "WebtoonScroll" then
+			CuSettings.changeWebtoonScroll(selectedManga)
+			Reader.updateSettings()
+			customSettings = CuSettings.load(selectedManga)
+		elseif selectedExtraMenu[id] == "DoublePage" then
+			CuSettings.changeDoublePage(selectedManga)
+			Reader.updateSettings()
+			customSettings = CuSettings.load(selectedManga)
+		elseif selectedExtraMenu[id] == "SplitWideSpreads" then
+			CuSettings.changeSplitWideSpreads(selectedManga)
 			Reader.updateSettings()
 			customSettings = CuSettings.load(selectedManga)
 		elseif selectedExtraMenu[id] == "OpenMangaInBrowser" then
@@ -467,6 +495,18 @@ function Extra.draw()
 				optionText = optionText .. ": " .. (Language[Settings.Language].READER[customSettings.ReaderDirection] or customSettings.ReaderDirection)
 			elseif selectedExtraMenu[i] == "ZoomReader" then
 				optionText = optionText .. ": " .. (Language[Settings.Language].READER[customSettings.ZoomReader] or customSettings.ZoomReader)
+			elseif selectedExtraMenu[i] == "WebtoonScroll" then
+				local val = customSettings.WebtoonScroll
+				local valStr = val == "Default" and Language[Settings.Language].READER.Default or Language[Settings.Language].YORN[val]
+				optionText = optionText .. ": " .. tostring(valStr)
+			elseif selectedExtraMenu[i] == "DoublePage" then
+				local val = customSettings.DoublePage
+				local valStr = val == "Default" and Language[Settings.Language].READER.Default or Language[Settings.Language].YORN[val]
+				optionText = optionText .. ": " .. tostring(valStr)
+			elseif selectedExtraMenu[i] == "SplitWideSpreads" then
+				local val = customSettings.SplitWideSpreads
+				local valStr = val == "Default" and Language[Settings.Language].READER.Default or Language[Settings.Language].YORN[val]
+				optionText = optionText .. ": " .. tostring(valStr)
 			end
 			Font.print(BONT16, 480 - Font.getTextWidth(BONT16, optionText) / 2, y + 28 - 79, optionText, modalTextColor)
 			if i == slider.ItemID then

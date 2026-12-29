@@ -32,10 +32,6 @@ local sizeScanCo = nil
 local lastLibraryVersion = -1
 local lastLibrarySort = nil
 local librarySearchQuery = ""
-local sure_clear_library
-local sure_clear_chapters
-local sure_clear_all_cache
-local sure_clear_cache
 local manga_load_status = 0
 
 local smilesList = {"ಥ_ಥ", "ಠ_ಠ", "ヽ(`Д´)ﾉ", "ఠ౬ఠ", "°Д°", "(ó﹏ò｡)", "(╥﹏╥)", "(⊙_⊙)", "(✖╭╮✖)", "ʘ‿ʘ", "(￣ω￣)", "(´• ω •`) ♡", "(⌒_⌒;)", "( ╥ω╥ )", "(✧∀✧)/", "	╰( ͡° ͜ʖ ͡° )つ──☆*:・ﾟ"}
@@ -276,49 +272,55 @@ local function selectSetting(index)
 		Settings.setTab(item)
 	elseif item then
 		if SettingsFunctions[item] then
+			local cLang = Language[Settings.Language].CONFIRM
 			if item == "ClearChapters" then
-				sure_clear_chapters = sure_clear_chapters + 1
-				if sure_clear_chapters == 2 then
-					SettingsFunctions[item]()
-					chaptersFolderSize = nil
-					sure_clear_chapters = 0
-				end
+				ConfirmModal.show(
+					cLang.CLEAR_CHAPTERS_TITLE,
+					cLang.CLEAR_CHAPTERS_MSG,
+					function()
+						SettingsFunctions[item]()
+						chaptersFolderSize = nil
+					end
+				)
 			elseif item == "ClearLibrary" then
-				sure_clear_library = sure_clear_library + 1
-				if sure_clear_library == 2 then
-					SettingsFunctions[item]()
-					sure_clear_library = 0
-				end
+				ConfirmModal.show(
+					cLang.CLEAR_LIBRARY_TITLE,
+					cLang.CLEAR_LIBRARY_MSG,
+					function()
+						SettingsFunctions[item]()
+					end
+				)
 			elseif item == "ClearAllCache" then
-				sure_clear_all_cache = sure_clear_all_cache + 1
-				if sure_clear_all_cache == 2 then
-					cacheFolderSize = nil
-					SettingsFunctions[item]()
-					sure_clear_all_cache = 0
-				end
+				ConfirmModal.show(
+					cLang.CLEAR_ALL_CACHE_TITLE,
+					cLang.CLEAR_ALL_CACHE_MSG,
+					function()
+						cacheFolderSize = nil
+						SettingsFunctions[item]()
+					end
+				)
 			elseif item == "ClearCache" then
-				sure_clear_cache = sure_clear_cache + 1
-				if sure_clear_cache == 2 then
-					cacheFolderSize = nil
-					SettingsFunctions[item]()
-					sure_clear_cache = 0
-				end
+				ConfirmModal.show(
+					cLang.CLEAR_CACHE_TITLE,
+					cLang.CLEAR_CACHE_MSG,
+					function()
+						cacheFolderSize = nil
+						SettingsFunctions[item]()
+					end
+				)
+			elseif item == "ResetAllSettings" then
+				ConfirmModal.show(
+					cLang.RESET_SETTINGS_TITLE,
+					cLang.RESET_SETTINGS_MSG,
+					function()
+						SettingsFunctions[item]()
+						Settings.save()
+					end
+				)
 			else
 				SettingsFunctions[item]()
 				Settings.save()
 			end
-		end
-		if item ~= "ClearChapters" then
-			sure_clear_chapters = 0
-		end
-		if item ~= "ClearCache" then
-			sure_clear_cache = 0
-		end
-		if item ~= "ClearAllCache" then
-			sure_clear_all_cache = 0
-		end
-		if item ~= "ClearLibrary" then
-			sure_clear_library = 0
 		end
 	end
 end
@@ -352,7 +354,16 @@ function Catalogs.input(oldpad, pad, oldtouch, touch)
 		end
 	elseif status == "CATALOGS" then
 		if Controls.check(pad, SCE_CTRL_TRIANGLE) and not Controls.check(oldpad, SCE_CTRL_TRIANGLE) then
-			ParserManager.updateParserList(parsersList)
+			local cLang = Language[Settings.Language].CONFIRM
+			ConfirmModal.show(
+				cLang.REFRESH_CATALOGS_TITLE,
+				cLang.REFRESH_CATALOGS_MSG,
+				function()
+					ParserManager.updateParserList(parsersList)
+				end,
+				nil,
+				{ destructive = false }
+			)
 		end
 		if Controls.check(pad, SCE_CTRL_SQUARE) and not Controls.check(oldpad, SCE_CTRL_SQUARE) then
 			local item = parsersList[parserSelector:getSelected()]
@@ -382,7 +393,14 @@ function Catalogs.input(oldpad, pad, oldtouch, touch)
 			local id = settingSelector:getSelected()
 			local item = Settings.list()[id]
 			if item then
-				Settings.delTab(item)
+				local cLang = Language[Settings.Language].CONFIRM
+				ConfirmModal.show(
+					cLang.DELETE_CHAPTER_TITLE,
+					(item.name or "") .. (item.info and ("\n" .. item.info) or "") .. "\n" .. cLang.DELETE_CHAPTER_MSG,
+					function()
+						Settings.delTab(item)
+					end
+				)
 			end
 		end
 	elseif status == "IMPORT" then
@@ -901,9 +919,6 @@ function Catalogs.draw()
 						end)
 					end
 					Font.print(FONT16, 225, y - 44, BytesToStr(chaptersFolderSize or 0), COLOR_SUBFONT)
-					if sure_clear_chapters > 0 then
-						Font.print(FONT16, 225, y - 24, Language[Settings.Language].SETTINGS.PressAgainToAccept, COLOR_CRIMSON)
-					end
 				elseif task == "ReaderOrientation" then
 					Font.print(FONT16, 225, y - 44, Language[Settings.Language].READER[Settings.Orientation] or Settings.Orientation, COLOR_SUBFONT)
 				elseif task == "PreferredCatalogLanguage" then
@@ -983,14 +998,6 @@ function Catalogs.draw()
 						),
 						COLOR_ROYAL_BLUE
 					)
-				elseif task == "ClearLibrary" then
-					if sure_clear_library > 0 then
-						Font.print(FONT16, 225, y - 44, Language[Settings.Language].SETTINGS.PressAgainToAccept, COLOR_CRIMSON)
-					end
-				elseif task == "ClearCache" then
-					if sure_clear_cache > 0 then
-						Font.print(FONT16, 225, y - 44, Language[Settings.Language].SETTINGS.PressAgainToAccept, COLOR_CRIMSON)
-					end
 				elseif task == "ClearAllCache" then
 					if cacheFolderSize == nil and not sizeScanCo then
 						cacheFolderSize = 0
@@ -1018,9 +1025,6 @@ function Catalogs.draw()
 						end)
 					end
 					Font.print(FONT16, 225, y - 44, BytesToStr(cacheFolderSize or 0), COLOR_SUBFONT)
-					if sure_clear_all_cache > 0 then
-						Font.print(FONT16, 225, y - 24, Language[Settings.Language].SETTINGS.PressAgainToAccept, COLOR_CRIMSON)
-					end
 				elseif task == "ShowAuthor" then
 					Font.print(FONT16, 225, y - 44, "NoboruPlus by @basitalitech (github.com/basitalitech/NoboruPlus)", COLOR_SUBFONT)
 					Font.print(FONT16, 225, y - 24, "Original NOBORU by @creckeryop", COLOR_ROYAL_BLUE)
@@ -1042,6 +1046,10 @@ function Catalogs.draw()
 					Font.print(FONT16, 225, y - 44, Language[Settings.Language].YORN[Settings.WebtoonScroll], COLOR_ROYAL_BLUE)
 				elseif task == "DoublePage" then
 					Font.print(FONT16, 225, y - 44, Language[Settings.Language].YORN[Settings.DoublePage], COLOR_ROYAL_BLUE)
+				elseif task == "DoublePageCoverSolo" then
+					Font.print(FONT16, 225, y - 44, Language[Settings.Language].YORN[Settings.DoublePageCoverSolo], COLOR_ROYAL_BLUE)
+				elseif task == "SplitWideSpreads" then
+					Font.print(FONT16, 225, y - 44, Language[Settings.Language].YORN[Settings.SplitWideSpreads], COLOR_ROYAL_BLUE)
 				elseif task == "ReaderFilter" then
 					Font.print(FONT16, 225, y - 44, tostring(Settings.ReaderFilter), COLOR_SUBFONT)
 				elseif task == "ShowStatusBar" then
@@ -1177,11 +1185,7 @@ function Catalogs.setStatus(newStatus)
 	if newStatus == "IMPORT" and Import and Import.refresh then
 		Import.refresh()
 	end
-	sure_clear_library = 0
-	sure_clear_chapters = 0
-	sure_clear_cache = 0
 	manga_load_status = 0
-	sure_clear_all_cache = 0
 	local smileIdx = math.random(1, #smilesList)
 	if smilesList[smileIdx] then
 		smile = smilesList[smileIdx]
